@@ -1,0 +1,48 @@
+<?php
+declare(strict_types=1);
+
+namespace MandiUpdate\Controllers;
+
+use MandiUpdate\Helpers\Url;
+
+/**
+ * /commodity/{commodity}/ — one crop across every mandi that reports it.
+ */
+final class CommodityController extends BaseController
+{
+    public function handle(string $commoditySlug): string
+    {
+        $commodity = $this->prices->commodityBySlug($commoditySlug);
+
+        if ($commodity === null) {
+            return (new NotFoundController($this->db))->handle(Url::commodity($commoditySlug));
+        }
+
+        $commodityId = (int) $commodity['id'];
+        $latestDate = $this->prices->latestDateFor('commodity_id', $commodityId);
+        $rows = $this->prices->marketsForCommodity($commodityId, 100);
+
+        $content = $this->view->render('public.commodity', [
+            'commodity'  => $commodity,
+            'rows'       => $rows,
+            'latestDate' => $latestDate,
+            'freshness'  => $this->dataFreshness($latestDate),
+            'adsense'    => $this->adsenseClient(),
+        ]);
+
+        $name = (string) $commodity['name'];
+
+        return $this->page([
+            'title'       => $name . ' मंडी भाव आज — सभी मंडियों में ' . $name . ' का भाव | MandiUpdate',
+            'description' => 'विभिन्न मंडियों में ' . $name . ' का नवीनतम उपलब्ध भाव — मंडी के अनुसार न्यूनतम, '
+                . 'अधिकतम और मॉडल भाव की तुलना करें।',
+            'canonical'   => $this->canonical(Url::commodity($commoditySlug)),
+            'robots'      => $rows === [] ? 'noindex, follow' : 'index, follow',
+            'breadcrumbs' => [
+                ['label' => 'होम', 'url' => '/'],
+                ['label' => 'फसलें', 'url' => '/commodities/'],
+                ['label' => $name, 'url' => null],
+            ],
+        ], $content);
+    }
+}

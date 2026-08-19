@@ -14,6 +14,7 @@ return [
     'timezone' => Env::string('APP_TIMEZONE', 'Asia/Kolkata'),
     'locale'   => Env::string('APP_LOCALE', 'hi'),
     'key'      => Env::string('APP_KEY', ''),
+    'contact_email' => Env::string('CONTACT_EMAIL', ''),
 
     'paths' => [
         'root'       => $root,

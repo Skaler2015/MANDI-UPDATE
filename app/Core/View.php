@@ -25,6 +25,10 @@ final class View
         }
 
         extract($data, EXTR_SKIP);
+
+        // Every template can render partials via $view->render(...).
+        $view = $this;
+
         ob_start();
         require $file;
 

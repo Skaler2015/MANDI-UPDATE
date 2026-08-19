@@ -19,12 +19,12 @@ Development follows the phase plan in the project brief.
 | Phase | Scope | State |
 |---|---|---|
 | 1 | Project structure, database schema, secure API config, admin login | **done** |
-| 2 | API connection, API test tooling, importer, normalisation | **tooling done; the live API request is still unverified — see below** |
-| 3 | Cron, duplicate protection, import logs, error handling | duplicate protection + logging schema done; cron importer pending Phase 2 sign-off |
-| 4 | Home / state / district / mandi / commodity pages | not started |
-| 5 | SEO, sitemap, schema.org, canonical URLs | not started |
-| 6 | Price history, charts, search, filters | not started |
-| 7 | Performance, security audit, mobile polish, deployment | not started |
+| 2 | API connection, API test tooling, importer, normalisation | **done — but the live API request is still unverified, see below** |
+| 3 | Cron, duplicate protection, import logs, error handling | **done** |
+| 4 | Home / state / district / mandi / commodity pages, search | **done** |
+| 5 | Sitemap, schema.org structured data, admin SEO controls | not started (per-page title/description/canonical/OG/breadcrumbs are already in place) |
+| 6 | Price charts, saved filters | not started (price history, ranges and day-on-day comparison are already in place) |
+| 7 | Caching, performance tuning, security audit, deployment | not started |
 
 ### ⚠️ The live API request has not been made yet
 
@@ -40,8 +40,11 @@ Consequently:
 * **No field name in this repository is presented as verified.** The application
   discovers field names from the response it receives and reports what it found;
   `config/api.php` ships with an **empty** `field_map` on purpose.
-* **The importer and the public price pages are not built yet**, exactly as the
-  brief requires — they wait on a successful API test.
+* **The importer refuses to write anything** if a required field is missing from
+  the response — it aborts the run and logs the field names it did receive, so a
+  wrong guess cannot reach the price history.
+* Until a real import has run, the public site shows an honest empty state
+  rather than any sample data.
 
 Run this from a host that can reach data.gov.in (your laptop, or Hostinger over
 SSH) and the verification completes in one command:
@@ -54,6 +57,33 @@ See [`docs/PHASE-1-REPORT.md`](docs/PHASE-1-REPORT.md) for exactly what was
 built, what was verified, and what that command will confirm.
 
 ---
+
+## What the site does
+
+**Public pages** (all rendered from MySQL — the government API is never touched
+by a visitor request):
+
+| Path | Page |
+|---|---|
+| `/` | today's prices, state and crop shortcuts, search |
+| `/mandi-bhav/` | every mandi's latest prices, paginated (20/50/100) |
+| `/states/`, `/commodities/` | directory pages so every mandi and crop is reachable by crawling |
+| `/rajasthan/` | one state: districts, popular mandis, popular crops, latest prices |
+| `/rajasthan/sikar/` | one district: its mandis and latest prices |
+| `/rajasthan/sikar/sikar-mandi/` | one mandi: today's prices per crop, available dates, nearby mandis |
+| `/rajasthan/sikar/sikar-mandi/mustard/` | one crop in one mandi: today, day-on-day change, history over 7/15/30/90/180/365 days |
+| `/commodity/mustard/` | one crop across every mandi that reports it |
+| `/search/?q=` | mandi / district / state / crop search, with type-ahead via `/api/suggest` |
+| `/about-us/`, `/contact/`, `/privacy-policy/`, `/terms-and-conditions/`, `/disclaimer/`, `/data-source/` | trust and legal pages |
+
+Every price page states **the date of the data it is showing** and never claims
+to be live. Where a day's figure averages several varieties, the page says so.
+Day-on-day change is labelled तेजी / मंदी / स्थिर and is nothing more than the
+arithmetic between two dates — there are no forecasts or trading advice
+anywhere on the site.
+
+**Admin** (`/admin/`, `noindex`, login required): dashboard, import log with
+per-run rejected records, API health monitor, and the API test page.
 
 ## Requirements
 
@@ -151,10 +181,7 @@ Pinning turns a silent upstream rename into a loud error instead of a guess.
 6. **HTTPS**: enable the free SSL certificate; `public/.htaccess` already forces
    HTTPS, and `SESSION_SECURE_COOKIE=true` requires it.
 
-### Cron (Phase 3)
-
-The importer itself arrives in Phase 3 (see `cron/README.md`); the schedule it
-will use is below, so hosting can be prepared now.
+### Cron
 
 hPanel → Advanced → Cron Jobs → *Create new cron job*, "Custom" schedule:
 
@@ -178,9 +205,20 @@ Do not schedule tighter than 15 minutes: this is a shared government endpoint,
 and the client already throttles, retries with exponential backoff and caps
 pagination.
 
-If CLI cron is unavailable, Phase 3 also provides a token-protected web endpoint
-(`/cron/import-mandi-prices.php?token=CRON_SECRET`), callable from an external
-scheduler. It is rate-limited and rejects requests without the secret.
+If CLI cron is unavailable, use the token-protected web endpoint instead —
+prefer the header form so the secret stays out of access logs:
+
+```bash
+curl -H "X-Cron-Token: $CRON_SECRET" https://mandiupdate.in/cron/import-mandi-prices.php
+```
+
+It is rate-limited per IP, refuses requests without the secret, honours the same
+single-run lock and frequency guard as the CLI, and returns the run summary as
+JSON.
+
+Two guards stop a mis-set schedule from hammering the government endpoint: an
+`flock` lock that refuses overlapping runs, and a frequency guard that skips a
+run that is not yet due (`--force` overrides it).
 
 ---
 
@@ -245,13 +283,14 @@ app/
   Models/              repositories (users, taxonomy, prices, import logs, health)
   Services/DataGov/    API client, response parser, field discovery,
                        normalisation, API test service + report writers
-  Services/Import/     duplicate-safe persister (dry-run capable)
+  Services/Import/     importer, duplicate-safe persister (dry-run capable), run lock
   Helpers/             Str, Format, template functions
   Views/               admin/ and public/ templates
 config/              app.php, database.php, api.php
 database/migrations/ MySQL schema, applied in filename order
 bin/                 migrate.php, create_admin.php, api_test.php
-cron/                Phase 3 importer (see cron/README.md)
+app/Controllers/     public page controllers (home, state, district, mandi, …)
+cron/                import_mandi_prices.php — the scheduled importer
 storage/             logs/, cache/, api-tests/, backups/  (git-ignored)
 tests/run_tests.php  offline suite — no network, no MySQL
 docs/                phase reports
@@ -263,10 +302,15 @@ docs/                phase reports
 php tests/run_tests.php
 ```
 
-47 assertions covering normalisation, field discovery, response parsing, retry
-and pagination behaviour, secret redaction, and the duplicate rules. HTTP is
-replayed through a fake transport and persistence runs on in-memory SQLite, so
-the suite needs neither network access nor a database.
+86 assertions covering normalisation, field discovery, response parsing, retry
+and pagination behaviour, secret redaction, the duplicate rules, full importer
+round trips, URL building, trend arithmetic, and every public route — including
+that markup from the feed can never render, that an invalid URL segment never
+reaches a query, that an empty database still renders, and that a broken one
+shows a service page instead of a stack trace.
+
+HTTP is replayed through a fake transport and persistence runs on in-memory
+SQLite, so the suite needs neither network access nor a database.
 
 Test fixtures are clearly marked synthetic (`TEST-STATE`, `TEST-MANDI`) and
 never touch the production database.

@@ -20,10 +20,10 @@ function makeSqliteSchema(): PDO
     ]);
 
     foreach ([
-        'CREATE TABLE states (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, name_key TEXT, slug TEXT)',
-        'CREATE TABLE districts (id INTEGER PRIMARY KEY AUTOINCREMENT, state_id INTEGER, name TEXT, name_key TEXT, slug TEXT)',
-        'CREATE TABLE markets (id INTEGER PRIMARY KEY AUTOINCREMENT, state_id INTEGER, district_id INTEGER, name TEXT, name_key TEXT, slug TEXT)',
-        'CREATE TABLE commodities (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, name_key TEXT, slug TEXT)',
+        'CREATE TABLE states (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, name_key TEXT, name_hi TEXT, slug TEXT, status INTEGER DEFAULT 1)',
+        'CREATE TABLE districts (id INTEGER PRIMARY KEY AUTOINCREMENT, state_id INTEGER, name TEXT, name_key TEXT, name_hi TEXT, slug TEXT, status INTEGER DEFAULT 1)',
+        'CREATE TABLE markets (id INTEGER PRIMARY KEY AUTOINCREMENT, state_id INTEGER, district_id INTEGER, name TEXT, name_key TEXT, name_hi TEXT, slug TEXT, status INTEGER DEFAULT 1)',
+        'CREATE TABLE commodities (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, name_key TEXT, name_hi TEXT, slug TEXT, status INTEGER DEFAULT 1)',
         'CREATE TABLE mandi_prices (
             id INTEGER PRIMARY KEY AUTOINCREMENT, price_date TEXT, state_id INTEGER, district_id INTEGER,
             market_id INTEGER, commodity_id INTEGER, variety TEXT, grade TEXT, min_price REAL, max_price REAL,

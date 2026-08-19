@@ -27,6 +27,7 @@ if (PHP_SAPI !== 'cli') {
 require __DIR__ . '/../app/bootstrap.php';
 require __DIR__ . '/schema_sqlite.php';
 
+use MandiUpdate\Core\Config;
 use MandiUpdate\Core\Database;
 use MandiUpdate\Core\Http\ArrayHttpClient;
 use MandiUpdate\Core\Http\HttpResponse;
@@ -41,6 +42,9 @@ use MandiUpdate\Services\DataGov\DataGovApiClient;
 use MandiUpdate\Services\DataGov\FieldMap;
 use MandiUpdate\Services\DataGov\RecordNormalizer;
 use MandiUpdate\Services\Import\PersistOutcome;
+use MandiUpdate\Core\Router;
+use MandiUpdate\Helpers\Trend;
+use MandiUpdate\Helpers\Url;
 use MandiUpdate\Services\Import\ImportFactory;
 use MandiUpdate\Services\Import\ImportOptions;
 use MandiUpdate\Services\Import\PricePersister;
@@ -600,6 +604,245 @@ test('the import lock refuses a second concurrent run', function (): void {
     assertTrue($second->acquire(), 'released locks are reusable');
     $second->release();
     @unlink($path);
+});
+
+echo "\nURL building\n";
+test('market URLs carry the -mandi suffix exactly once', function (): void {
+    assertSame('/rajasthan/sikar/sikar-mandi/', Url::market('rajasthan', 'sikar', 'sikar'));
+    assertSame('/rajasthan/sikar/sikar-mandi/', Url::market('rajasthan', 'sikar', 'sikar-mandi'));
+});
+test('a market URL segment resolves back to both candidate slugs', function (): void {
+    assertSame(['sikar-mandi', 'sikar'], Url::marketSlugCandidates('sikar-mandi'));
+    assertSame(['sikar'], Url::marketSlugCandidates('sikar'));
+});
+test('nested URLs nest correctly', function (): void {
+    assertSame('/rajasthan/sikar/sikar-mandi/mustard/', Url::marketCommodity('rajasthan', 'sikar', 'sikar', 'mustard'));
+    assertSame('/commodity/mustard/', Url::commodity('mustard'));
+});
+
+echo "\nTrend arithmetic\n";
+test('a rise is तेजी with the right delta', function (): void {
+    $trend = Trend::between(5850.0, 5720.0, '2026-08-18');
+    assertSame('तेजी', $trend->label());
+    assertSame(130.0, $trend->change());
+    assertSame(2.27, $trend->percent());
+});
+test('a fall is मंदी', function (): void {
+    assertSame('मंदी', Trend::between(5600.0, 5720.0)->label());
+});
+test('no change is स्थिर', function (): void {
+    assertSame('स्थिर', Trend::between(5720.0, 5720.0)->label());
+});
+test('a missing comparison is reported, not shown as flat', function (): void {
+    $trend = Trend::between(5850.0, null);
+    assertTrue(!$trend->known());
+    assertSame('—', $trend->formatted());
+    assertSame('तुलना उपलब्ध नहीं', $trend->label());
+});
+
+echo "\nPublic site routes (SQLite + replayed HTTP)\n";
+
+/**
+ * Seeds two mandis x two crops across two dates by running the real importer,
+ * so the routing tests read exactly what an import would have written.
+ * SYNTHETIC TEST DATA throughout.
+ */
+$seedSite = static function (): Database {
+    Database::setTestConnection(makeSqliteSchema());
+    $db = Database::instance();
+
+    $settings = new ApiSettings('https://api.example.test/resource', 'rid', 'test-key-1234567890', 'json', 5, 2, 0, 0, 50, 3, 0);
+
+    $build = static function (string $date, string $modal): string {
+        $records = [];
+        foreach (['TEST-SIKAR', 'TEST-JAIPUR'] as $market) {
+            foreach (['TEST-MUSTARD', '<b>TEST-GUAR</b>'] as $commodity) {
+                $records[] = [
+                    'state' => 'TEST-STATE', 'district' => 'TEST-DISTRICT', 'market' => $market,
+                    'commodity' => $commodity, 'variety' => 'Local', 'grade' => 'FAQ',
+                    'arrival_date' => $date, 'min_price' => '5400', 'max_price' => '6100',
+                    'modal_price' => $modal, 'arrivals' => '12.5',
+                ];
+            }
+        }
+        return (string) json_encode(['status' => 'ok', 'total' => count($records), 'count' => count($records), 'records' => $records]);
+    };
+
+    $yesterday = date('d/m/Y', strtotime('-1 day'));
+    $today = date('d/m/Y');
+
+    ImportFactory::make($db, new DataGovApiClient($settings, new ArrayHttpClient([new HttpResponse(200, $build($yesterday, '5720'), 5.0)])))
+        ->run(new ImportOptions([], null, 'test'));
+    ImportFactory::make($db, new DataGovApiClient($settings, new ArrayHttpClient([new HttpResponse(200, $build($today, '5850'), 5.0)])))
+        ->run(new ImportOptions([], null, 'test'));
+
+    return $db;
+};
+
+/** Dispatches a path through the real router and returns the HTML. */
+$get = static function (Database $db, string $path, array $query = []): string {
+    $_GET = $query;
+    ob_start();
+    (new Router($db))->dispatch($path);
+    return (string) ob_get_clean();
+};
+
+$siteDb = $seedSite();
+
+test('the seed produced the expected rows', function () use ($siteDb): void {
+    assertSame(8, (int) $siteDb->scalar('SELECT COUNT(*) FROM mandi_prices'), '2 mandis x 2 crops x 2 days');
+    assertSame(2, (int) $siteDb->scalar('SELECT COUNT(*) FROM markets'));
+    assertSame(2, (int) $siteDb->scalar('SELECT COUNT(*) FROM commodities'));
+});
+
+test('the homepage lists real prices', function () use ($get, $siteDb): void {
+    $html = $get($siteDb, '/');
+    assertTrue(str_contains($html, 'आज का मंडी भाव'), 'missing H1');
+    assertTrue(str_contains($html, 'Test-Sikar'), 'missing mandi name');
+    assertTrue(str_contains($html, '₹5,850'), 'missing rupee-formatted modal price');
+    assertTrue(str_contains($html, 'test-state'), 'missing state link');
+});
+
+test('the all-prices page paginates', function () use ($get, $siteDb): void {
+    $html = $get($siteDb, '/mandi-bhav/', ['per' => '20']);
+    assertTrue(str_contains($html, 'मंडी भाव आज'));
+    assertTrue(str_contains($html, 'Test-Jaipur'));
+});
+
+test('the state page resolves and links its districts', function () use ($get, $siteDb): void {
+    $html = $get($siteDb, '/test-state/');
+    assertTrue(str_contains($html, 'Test-State मंडी भाव आज'), 'missing state H1');
+    assertTrue(str_contains($html, '/test-state/test-district/'), 'missing district link');
+});
+
+test('the district page resolves and links its mandis', function () use ($get, $siteDb): void {
+    $html = $get($siteDb, '/test-state/test-district/');
+    assertTrue(str_contains($html, 'Test-District मंडी भाव आज'));
+    assertTrue(str_contains($html, '/test-state/test-district/test-sikar-mandi/'), 'missing mandi link');
+});
+
+test('the mandi page resolves through the -mandi suffix', function () use ($get, $siteDb): void {
+    $html = $get($siteDb, '/test-state/test-district/test-sikar-mandi/');
+    assertTrue(str_contains($html, 'Test-Sikar मंडी भाव आज'), 'missing mandi H1');
+    assertTrue(str_contains($html, 'Test-Mustard'), 'missing crop');
+    assertTrue(str_contains($html, 'आसपास की मंडियां'), 'missing nearby mandis');
+    assertTrue(str_contains($html, 'Test-Jaipur'), 'nearby mandi should be listed');
+});
+
+test('the mandi + crop page shows today, the trend and the history', function () use ($get, $siteDb): void {
+    $html = $get($siteDb, '/test-state/test-district/test-sikar-mandi/test-mustard/');
+    assertTrue(str_contains($html, 'Test-Sikar मंडी Test-Mustard भाव आज'), 'missing H1');
+    assertTrue(str_contains($html, '₹5,850'), 'missing today price');
+    assertTrue(str_contains($html, 'तेजी'), 'yesterday 5720 -> today 5850 is a rise');
+    assertTrue(str_contains($html, 'भाव इतिहास'), 'missing history section');
+    assertTrue(str_contains($html, '₹5,720'), 'missing yesterday price in the history');
+});
+
+test('history range switching works', function () use ($get, $siteDb): void {
+    $html = $get($siteDb, '/test-state/test-district/test-sikar-mandi/test-mustard/', ['range' => '7']);
+    assertTrue(str_contains($html, 'पिछले 7 दिन'));
+    // Non-default ranges must not be indexed as separate landing pages.
+    assertTrue(str_contains($html, 'name="robots" content="noindex, follow"'), 'range pages should be noindex');
+});
+
+test('the commodity page compares mandis', function () use ($get, $siteDb): void {
+    $html = $get($siteDb, '/commodity/test-mustard/');
+    assertTrue(str_contains($html, 'Test-Mustard मंडी भाव आज'));
+    assertTrue(str_contains($html, 'Test-Sikar'));
+    assertTrue(str_contains($html, 'Test-Jaipur'));
+});
+
+test('search finds a mandi by name', function () use ($get, $siteDb): void {
+    $html = $get($siteDb, '/search/', ['q' => 'sikar']);
+    assertTrue(str_contains($html, 'Test-Sikar'), 'mandi should be found');
+    assertTrue(str_contains($html, '/test-state/test-district/test-sikar-mandi/'), 'result should link to the mandi');
+});
+
+test('search tolerates punctuation and casing', function () use ($siteDb): void {
+    $repo = new \MandiUpdate\Models\PriceQueryRepository($siteDb);
+    assertTrue($repo->search('TEST SIKAR') !== [], 'spaced query');
+    assertTrue($repo->search('test-sikar') !== [], 'hyphenated query');
+});
+
+test('the suggest endpoint returns JSON, not HTML', function () use ($get, $siteDb): void {
+    $json = $get($siteDb, '/api/suggest', ['q' => 'test-sik']);
+    $data = json_decode($json, true);
+    assertTrue(is_array($data) && isset($data['results']), 'expected a results key: ' . substr($json, 0, 120));
+    assertTrue($data['results'] !== [], 'expected at least one suggestion');
+    assertSame('market', $data['results'][0]['type']);
+});
+
+test('the suggest endpoint ignores one-character queries', function () use ($get, $siteDb): void {
+    $data = json_decode($get($siteDb, '/api/suggest', ['q' => 't']), true);
+    assertSame([], $data['results']);
+});
+
+test('an unknown path returns a 404 page that is not indexed', function () use ($get, $siteDb): void {
+    $html = $get($siteDb, '/no-such-state/');
+    assertTrue(str_contains($html, 'यह पेज नहीं मिला'), 'missing 404 content');
+    assertTrue(str_contains($html, 'noindex'), '404 pages must not be indexed');
+});
+
+test('an invalid URL segment never reaches a query', function () use ($get, $siteDb): void {
+    $html = $get($siteDb, '/test-state/<script>/');
+    assertTrue(str_contains($html, 'यह पेज नहीं मिला'));
+    assertTrue(!str_contains($html, '<script>'), 'the segment must not be echoed');
+});
+
+test('markup in a feed value is stripped before storage and never renders', function () use ($get, $siteDb): void {
+    $name = (string) $siteDb->scalar("SELECT name FROM commodities WHERE slug LIKE '%guar%'");
+    assertTrue(!str_contains($name, '<'), 'tags must be stripped from the stored name, got: ' . $name);
+
+    $html = $get($siteDb, '/test-state/test-district/test-sikar-mandi/');
+    assertTrue(!str_contains($html, '<b>TEST-GUAR</b>'), 'raw markup from the feed must never render');
+    assertTrue(str_contains($html, 'Test-Guar'), 'the cleaned name should still be shown');
+});
+
+test('every price page states the data date rather than claiming to be live', function () use ($get, $siteDb): void {
+    foreach (['/', '/test-state/', '/test-state/test-district/test-sikar-mandi/'] as $path) {
+        $html = $get($siteDb, $path);
+        assertTrue(str_contains($html, 'उपलब्ध नवीनतम मंडी डेटा'), "missing freshness line on {$path}");
+    }
+});
+
+test('legal and trust pages render', function () use ($get, $siteDb): void {
+    foreach (['about-us', 'contact', 'privacy-policy', 'terms-and-conditions', 'disclaimer', 'data-source'] as $slug) {
+        $html = $get($siteDb, '/' . $slug . '/');
+        assertTrue(str_contains($html, '<h1>'), "no heading on /{$slug}/");
+        assertTrue(!str_contains($html, 'यह पेज नहीं मिला'), "/{$slug}/ should exist");
+    }
+});
+
+test('directory pages link every state and crop', function () use ($get, $siteDb): void {
+    $states = $get($siteDb, '/states/');
+    assertTrue(str_contains($states, '/test-state/'));
+
+    $commodities = $get($siteDb, '/commodities/');
+    assertTrue(str_contains($commodities, '/commodity/test-mustard/'));
+});
+
+test('an empty database still renders the homepage', function () use ($get): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $html = $get(Database::instance(), '/');
+    assertTrue(str_contains($html, 'अभी कोई मंडी भाव उपलब्ध नहीं'), 'expected the honest empty state');
+    assertTrue(str_contains($html, 'noindex'), 'an empty homepage should not be indexed');
+});
+
+test('a broken database renders a service page, not a stack trace', function () use ($get): void {
+    $broken = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    Database::setTestConnection($broken); // no tables at all
+
+    $debug = Config::get('app.debug', false);
+
+    Config::set('app.debug', false); // production behaviour
+    $html = $get(Database::instance(), '/');
+    assertTrue(str_contains($html, 'सेवा अस्थायी रूप से अनुपलब्ध'), 'expected the graceful failure page');
+    assertTrue(!str_contains($html, 'SQLSTATE'), 'internals must not leak to visitors');
+
+    Config::set('app.debug', true); // developer behaviour
+    assertTrue(str_contains($get(Database::instance(), '/'), 'SQLSTATE'), 'debug mode should show the cause');
+
+    Config::set('app.debug', $debug);
 });
 
 echo "\n" . str_repeat('-', 50) . "\n";

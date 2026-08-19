@@ -32,7 +32,12 @@ final class Str
      */
     public static function cleanName(?string $value, bool $treatZeroAsNull = false, bool $preserveShortCodes = false): ?string
     {
-        $value = self::squish($value);
+        // Feed values should never contain markup, but a name is rendered in
+        // dozens of places; stripping tags here means one forgotten escape
+        // downstream cannot become an injection.
+        $value = self::squish($value === null ? null : strip_tags($value));
+        $value = self::squish(str_replace(['<', '>'], '', $value));
+
         if ($value === '') {
             return null;
         }
