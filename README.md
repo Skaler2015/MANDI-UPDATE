@@ -22,8 +22,8 @@ Development follows the phase plan in the project brief.
 | 2 | API connection, API test tooling, importer, normalisation | **done — but the live API request is still unverified, see below** |
 | 3 | Cron, duplicate protection, import logs, error handling | **done** |
 | 4 | Home / state / district / mandi / commodity pages, search | **done** |
-| 5 | Sitemap, schema.org structured data, admin SEO controls | not started (per-page title/description/canonical/OG/breadcrumbs are already in place) |
-| 6 | Price charts, saved filters | not started (price history, ranges and day-on-day comparison are already in place) |
+| 5 | Sitemaps, robots.txt, schema.org structured data, admin SEO controls | **done** |
+| 6 | Price history, trend chart, search, filters | **done** |
 | 7 | Caching, performance tuning, security audit, deployment | not started |
 
 ### ⚠️ The live API request has not been made yet
@@ -76,6 +76,34 @@ by a visitor request):
 | `/search/?q=` | mandi / district / state / crop search, with type-ahead via `/api/suggest` |
 | `/about-us/`, `/contact/`, `/privacy-policy/`, `/terms-and-conditions/`, `/disclaimer/`, `/data-source/` | trust and legal pages |
 
+**SEO** (Phase 5): every page carries a unique title, meta description,
+canonical URL, Open Graph and Twitter tags, and breadcrumbs. Structured data is
+deliberately conservative — `WebSite` + `SearchAction` on the homepage,
+`BreadcrumbList` where breadcrumbs are shown, and `Dataset` on price pages,
+with their real date and area coverage. No `Product`, `Offer`, `AggregateRating`
+or `Article` is ever emitted, and `license` appears only once an administrator
+has confirmed and saved the source licence URL.
+
+`/sitemap.xml` is a generated index over `/sitemaps/states.xml`,
+`districts`, `mandis`, `commodities`, `prices` (chunked at 20,000 URLs) and
+`static`. Only entities that actually carry price data are listed, and mandi +
+crop pages are limited to pairs seen in the last 120 days — no millions of empty
+URLs. Output is cached on disk and the cache is dropped automatically whenever
+an import writes new prices. `/robots.txt` is generated too, so its `Sitemap:`
+line always carries the deployment's real domain.
+
+Titles come from editable templates (`{market} मंडी भाव आज` and friends), and
+any single page's title, description or index status can be overridden by path
+from the admin panel.
+
+**Price history** (Phase 6): each mandi + crop page shows the day-on-day change,
+a trend chart, and a table over 7 / 15 / 30 / 90 / 180 / 365 days. The chart is
+inline SVG rendered on the server — no charting library, no JavaScript, nothing
+from a CDN — so it appears with the first paint, works with JS disabled, and
+carries the same numbers as the table beneath it. The all-prices listing filters
+by state and crop; filtered and paginated views are `noindex` and keep the clean
+canonical.
+
 Every price page states **the date of the data it is showing** and never claims
 to be live. Where a day's figure averages several varieties, the page says so.
 Day-on-day change is labelled तेजी / मंदी / स्थिर and is nothing more than the
@@ -83,7 +111,9 @@ arithmetic between two dates — there are no forecasts or trading advice
 anywhere on the site.
 
 **Admin** (`/admin/`, `noindex`, login required): dashboard, import log with
-per-run rejected records, API health monitor, and the API test page.
+per-run rejected records, API health monitor, the API test page, and SEO
+controls (site identity, title templates, verification and analytics IDs,
+AdSense client, per-page overrides, sitemap cache).
 
 ## Requirements
 
@@ -273,16 +303,19 @@ Report a security problem privately rather than in a public issue.
 
 ```
 public/              ← the only web-exposed directory (document root)
-  index.php            public front controller
+  index.php            public front controller (routes, sitemaps, robots.txt)
   admin/index.php      admin front controller (login, dashboard, API test)
   assets/css/          app.css (public), admin.css
-  robots.txt, .htaccess
+  cron/                token-protected HTTP import trigger
+  .htaccess
 app/
   Core/                Env, Config, Database, Session, Csrf, Auth, Logger,
                        Redactor, RateLimiter, Request, View, Http/
   Models/              repositories (users, taxonomy, prices, import logs, health)
   Services/DataGov/    API client, response parser, field discovery,
                        normalisation, API test service + report writers
+  Services/Seo/        SEO settings, schema.org builder, sitemap generator
+  Services/Chart/      server-rendered SVG price chart
   Services/Import/     importer, duplicate-safe persister (dry-run capable), run lock
   Helpers/             Str, Format, template functions
   Views/               admin/ and public/ templates
@@ -302,12 +335,13 @@ docs/                phase reports
 php tests/run_tests.php
 ```
 
-86 assertions covering normalisation, field discovery, response parsing, retry
+113 assertions covering normalisation, field discovery, response parsing, retry
 and pagination behaviour, secret redaction, the duplicate rules, full importer
-round trips, URL building, trend arithmetic, and every public route — including
-that markup from the feed can never render, that an invalid URL segment never
-reaches a query, that an empty database still renders, and that a broken one
-shows a service page instead of a stack trace.
+round trips, URL building, trend arithmetic, structured data, SEO settings and
+overrides, sitemap and robots generation, the SVG chart, listing filters, and
+every public route — including that markup from the feed can never render, that
+an invalid URL segment never reaches a query, that an empty database still
+renders, and that a broken one shows a service page instead of a stack trace.
 
 HTTP is replayed through a fake transport and persistence runs on in-memory
 SQLite, so the suite needs neither network access nor a database.

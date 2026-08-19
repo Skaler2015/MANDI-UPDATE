@@ -32,11 +32,30 @@ final class CommodityController extends BaseController
 
         $name = (string) $commodity['name'];
 
+        $description = 'विभिन्न मंडियों में ' . $name . ' का नवीनतम उपलब्ध भाव — मंडी के अनुसार न्यूनतम, '
+            . 'अधिकतम और मॉडल भाव की तुलना करें।';
+
+        $schema = $this->schema();
+        if ($rows !== []) {
+            $dates = array_map(static fn (array $row): string => (string) $row['price_date'], $rows);
+            $schema->dataset(
+                $name . ' मंडी भाव',
+                $description,
+                Url::commodity($commoditySlug),
+                (string) min($dates),
+                (string) max($dates),
+                'India',
+                $this->licenseUrl(),
+                $this->seo->siteName()
+            );
+        }
+
         return $this->page([
-            'title'       => $name . ' मंडी भाव आज — सभी मंडियों में ' . $name . ' का भाव | MandiUpdate',
-            'description' => 'विभिन्न मंडियों में ' . $name . ' का नवीनतम उपलब्ध भाव — मंडी के अनुसार न्यूनतम, '
-                . 'अधिकतम और मॉडल भाव की तुलना करें।',
+            'title'       => $this->seo->title('seo_title_commodity', ['commodity' => $name]),
+            'description' => $description,
             'canonical'   => $this->canonical(Url::commodity($commoditySlug)),
+            'path'        => Url::commodity($commoditySlug),
+            'schema'      => $schema,
             'robots'      => $rows === [] ? 'noindex, follow' : 'index, follow',
             'breadcrumbs' => [
                 ['label' => 'होम', 'url' => '/'],

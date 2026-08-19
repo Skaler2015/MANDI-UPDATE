@@ -10,6 +10,7 @@
  * @var string $freshness
  * @var list<array<string,mixed>> $todayRows
  * @var list<array<string,mixed>> $series
+ * @var string $chart
  * @var \MandiUpdate\Helpers\Trend $trend
  * @var string $range
  * @var array<string,string> $ranges
@@ -90,6 +91,12 @@ $today = $series[0] ?? null;
       इस अवधि के लिए तुलना करने योग्य पर्याप्त डेटा अभी नहीं है। भाव इतिहास हर आयात के साथ बढ़ता है।
     </p>
   <?php else: ?>
+    <?php if ($chart !== ''): ?>
+      <figure class="chart-wrap">
+        <?= $chart ?>
+        <figcaption>मॉडल भाव (₹ प्रति क्विंटल) — <?= e($ranges[$range] ?? '') ?>। बिंदु पर माउस/टैप करने पर तिथि और भाव दिखते हैं।</figcaption>
+      </figure>
+    <?php endif; ?>
     <div class="table-scroll">
       <table class="prices">
         <thead><tr><th>तिथि</th><th class="num">मॉडल</th><th class="num">न्यूनतम</th><th class="num">अधिकतम</th><th class="num">आवक</th></tr></thead>
@@ -110,7 +117,7 @@ $today = $series[0] ?? null;
     </div>
     <p class="table-note">
       जिस दिन एक ही फसल की कई किस्में दर्ज होती हैं, उस दिन का मॉडल भाव उन प्रविष्टियों का औसत है।
-      ग्राफ़ अगले चरण में जोड़ा जाएगा।
+      ग्राफ़ और तालिका दोनों में वही आंकड़े हैं।
     </p>
   <?php endif; ?>
 </section>

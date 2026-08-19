@@ -43,12 +43,30 @@ final class StateController extends BaseController
 
         $name = (string) $state['name'];
 
+        $description = $name . ' की मंडियों के नवीनतम उपलब्ध भाव — जिला और फसल के अनुसार न्यूनतम, '
+            . 'अधिकतम और मॉडल भाव।'
+            . ($latestDate === null ? '' : ' भाव तिथि: ' . Format::hindiDate($latestDate) . '।');
+
+        $schema = $this->schema();
+        if ($latestDate !== null) {
+            $schema->dataset(
+                $name . ' मंडी भाव',
+                $description,
+                Url::state($stateSlug),
+                $latestDate,
+                $latestDate,
+                $name . ', India',
+                $this->licenseUrl(),
+                $this->seo->siteName()
+            );
+        }
+
         return $this->page([
-            'title'       => $name . ' मंडी भाव आज — सभी मंडियों के ताजा भाव | MandiUpdate',
-            'description' => $name . ' की मंडियों के नवीनतम उपलब्ध भाव — जिला और फसल के अनुसार न्यूनतम, '
-                . 'अधिकतम और मॉडल भाव।'
-                . ($latestDate === null ? '' : ' भाव तिथि: ' . Format::hindiDate($latestDate) . '।'),
+            'title'       => $this->seo->title('seo_title_state', ['state' => $name]),
+            'description' => $description,
             'canonical'   => $this->canonical(Url::state($stateSlug)),
+            'path'        => Url::state($stateSlug),
+            'schema'      => $schema,
             'robots'      => $total === 0 ? 'noindex, follow' : ($page > 1 ? 'noindex, follow' : 'index, follow'),
             'breadcrumbs' => [
                 ['label' => 'होम', 'url' => '/'],

@@ -122,6 +122,11 @@ final class ImportService
             Logger::error('import', 'Could not close import log ' . $logId . ': ' . $e->getMessage());
         }
 
+        // New prices mean the sitemaps' lastmod values are stale.
+        if ($stats['inserted'] > 0 || $stats['updated'] > 0) {
+            \MandiUpdate\Services\Seo\SitemapGenerator::clearCache();
+        }
+
         $summary = new ImportSummary(
             $logId,
             $status,

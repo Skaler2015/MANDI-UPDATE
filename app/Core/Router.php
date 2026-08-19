@@ -12,6 +12,7 @@ use MandiUpdate\Controllers\MarketController;
 use MandiUpdate\Controllers\NotFoundController;
 use MandiUpdate\Controllers\PriceListController;
 use MandiUpdate\Controllers\SearchController;
+use MandiUpdate\Controllers\SitemapController;
 use MandiUpdate\Controllers\StateController;
 use MandiUpdate\Controllers\StaticPageController;
 use Throwable;
@@ -75,6 +76,26 @@ final class Router
         // Internal JSON endpoint for the search box.
         if ($first === 'api' && ($segments[1] ?? '') === 'suggest') {
             (new SearchController($this->db))->suggest();
+            return '';
+        }
+
+        // robots.txt and the sitemaps are generated, not static files, so they
+        // always carry the deployment's real domain.
+        if (count($segments) === 1 && $first === 'robots.txt') {
+            (new SitemapController($this->db))->robots();
+            return '';
+        }
+
+        if (count($segments) === 1 && $first === 'sitemap.xml') {
+            (new SitemapController($this->db))->index();
+            return '';
+        }
+
+        if (count($segments) === 2
+            && $first === 'sitemaps'
+            && preg_match('/^([a-z]+(?:-\d{1,3})?)\.xml$/', $segments[1], $matches) === 1
+        ) {
+            (new SitemapController($this->db))->section($matches[1]);
             return '';
         }
 

@@ -46,12 +46,30 @@ final class DistrictController extends BaseController
         $districtName = (string) $district['name'];
         $stateName = (string) $state['name'];
 
+        $description = $districtName . ' (' . $stateName . ') की मंडियों के नवीनतम उपलब्ध कृषि भाव — '
+            . 'फसल के अनुसार न्यूनतम, अधिकतम और मॉडल भाव।'
+            . ($latestDate === null ? '' : ' भाव तिथि: ' . Format::hindiDate($latestDate) . '।');
+
+        $schema = $this->schema();
+        if ($latestDate !== null) {
+            $schema->dataset(
+                $districtName . ' मंडी भाव',
+                $description,
+                Url::district($stateSlug, $districtSlug),
+                $latestDate,
+                $latestDate,
+                $districtName . ', ' . $stateName . ', India',
+                $this->licenseUrl(),
+                $this->seo->siteName()
+            );
+        }
+
         return $this->page([
-            'title'       => $districtName . ' मंडी भाव आज — ' . $stateName . ' | MandiUpdate',
-            'description' => $districtName . ' (' . $stateName . ') की मंडियों के नवीनतम उपलब्ध कृषि भाव — '
-                . 'फसल के अनुसार न्यूनतम, अधिकतम और मॉडल भाव।'
-                . ($latestDate === null ? '' : ' भाव तिथि: ' . Format::hindiDate($latestDate) . '।'),
+            'title'       => $this->seo->title('seo_title_district', ['district' => $districtName, 'state' => $stateName]),
+            'description' => $description,
             'canonical'   => $this->canonical(Url::district($stateSlug, $districtSlug)),
+            'path'        => Url::district($stateSlug, $districtSlug),
+            'schema'      => $schema,
             'robots'      => $latestDate === null ? 'noindex, follow' : ($page > 1 ? 'noindex, follow' : 'index, follow'),
             'breadcrumbs' => [
                 ['label' => 'होम', 'url' => '/'],

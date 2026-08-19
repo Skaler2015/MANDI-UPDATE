@@ -43,6 +43,11 @@ use MandiUpdate\Services\DataGov\FieldMap;
 use MandiUpdate\Services\DataGov\RecordNormalizer;
 use MandiUpdate\Services\Import\PersistOutcome;
 use MandiUpdate\Core\Router;
+use MandiUpdate\Models\SeoPageRepository;
+use MandiUpdate\Models\SiteSettingsRepository;
+use MandiUpdate\Services\Chart\SvgLineChart;
+use MandiUpdate\Services\Seo\SchemaBuilder;
+use MandiUpdate\Services\Seo\SitemapGenerator;
 use MandiUpdate\Helpers\Trend;
 use MandiUpdate\Helpers\Url;
 use MandiUpdate\Services\Import\ImportFactory;
@@ -843,6 +848,247 @@ test('a broken database renders a service page, not a stack trace', function () 
     assertTrue(str_contains($get(Database::instance(), '/'), 'SQLSTATE'), 'debug mode should show the cause');
 
     Config::set('app.debug', $debug);
+});
+
+echo "\nStructured data\n";
+test('the homepage graph carries WebSite with a SearchAction', function (): void {
+    $json = (new SchemaBuilder('https://example.test'))->website('MandiUpdate', 'desc')->render();
+    assertTrue(str_contains($json, 'application/ld+json'));
+
+    $data = json_decode(strip_tags($json), true);
+    assertSame('WebSite', $data['@graph'][0]['@type']);
+    assertSame('SearchAction', $data['@graph'][0]['potentialAction']['@type']);
+    assertTrue(str_contains($data['@graph'][0]['potentialAction']['target']['urlTemplate'], '{search_term_string}'));
+});
+test('breadcrumbs become a BreadcrumbList with absolute item URLs', function (): void {
+    $builder = (new SchemaBuilder('https://example.test'))->breadcrumbs([
+        ['label' => 'होम', 'url' => '/'],
+        ['label' => 'Rajasthan', 'url' => '/rajasthan/'],
+        ['label' => 'Sikar', 'url' => null],
+    ], 'https://example.test/rajasthan/sikar/');
+
+    $data = json_decode(strip_tags($builder->render()), true);
+    $list = $data['@graph'][0];
+
+    assertSame('BreadcrumbList', $list['@type']);
+    assertSame(3, count($list['itemListElement']));
+    assertSame('https://example.test/rajasthan/', $list['itemListElement'][1]['item']);
+    assertSame('https://example.test/rajasthan/sikar/', $list['itemListElement'][2]['item'], 'the last crumb points at the current page');
+});
+test('a single breadcrumb produces no list', function (): void {
+    $builder = (new SchemaBuilder('https://example.test'))->breadcrumbs([['label' => 'होम', 'url' => null]], 'https://example.test/');
+    assertTrue($builder->isEmpty());
+});
+test('a price page is a Dataset with its real date range', function (): void {
+    $data = json_decode(strip_tags((new SchemaBuilder('https://example.test'))
+        ->dataset('Sikar', 'desc', '/rajasthan/sikar/', '2026-07-20', '2026-08-19', 'Sikar, India')
+        ->render()), true);
+
+    $node = $data['@graph'][0];
+    assertSame('Dataset', $node['@type']);
+    assertSame('2026-07-20/2026-08-19', $node['temporalCoverage']);
+    assertSame('Sikar, India', $node['spatialCoverage']['name']);
+});
+test('a licence is claimed only when one has been configured', function (): void {
+    $without = json_decode(strip_tags((new SchemaBuilder('https://example.test'))
+        ->dataset('x', 'y', '/x/', null, null, null, '')->render()), true);
+    assertTrue(!isset($without['@graph'][0]['license']), 'no licence may be asserted by default');
+
+    $with = json_decode(strip_tags((new SchemaBuilder('https://example.test'))
+        ->dataset('x', 'y', '/x/', null, null, null, 'https://example.test/licence')->render()), true);
+    assertSame('https://example.test/licence', $with['@graph'][0]['license']);
+});
+test('no misleading commerce types are emitted', function () use (&$siteDb): void {
+    $builder = (new SchemaBuilder('https://example.test'))->dataset('x', 'y', '/x/');
+    $json = $builder->render();
+    foreach (['Product', 'Offer', 'AggregateRating', 'Article'] as $type) {
+        assertTrue(!str_contains($json, '"' . $type . '"'), "{$type} must not appear in structured data");
+    }
+});
+
+echo "\nSEO settings and overrides\n";
+test('title templates fill from the admin-configured value', function (): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $db = Database::instance();
+    (new SiteSettingsRepository($db))->setMany([
+        'seo_title_market' => '{market} मंडी का भाव',
+        'seo_title_suffix' => 'MU',
+    ], 'seo');
+
+    $seo = new \MandiUpdate\Services\Seo\SeoSettings($db);
+    assertSame('Sikar मंडी का भाव | MU', $seo->title('seo_title_market', ['market' => 'Sikar']));
+});
+test('an unfilled placeholder never reaches the page', function (): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $db = Database::instance();
+    (new SiteSettingsRepository($db))->set('seo_title_state', '{state} {district} मंडी भाव', 'seo');
+
+    $title = (new \MandiUpdate\Services\Seo\SeoSettings($db))->title('seo_title_state', ['state' => 'Rajasthan']);
+    assertTrue(!str_contains($title, '{'), 'got: ' . $title);
+    assertTrue(str_contains($title, 'Rajasthan मंडी भाव'), 'got: ' . $title);
+});
+test('settings survive a second save of the same key', function (): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $repo = new SiteSettingsRepository(Database::instance());
+    $repo->set('site_name', 'First');
+    $repo->set('site_name', 'Second');
+    $repo->set('site_name', 'Second'); // unchanged value must not fail
+    assertSame('Second', $repo->get('site_name'));
+});
+
+echo "\nSEO on real pages\n";
+$seoDb = $seedSite();
+
+test('a state page carries its Dataset and BreadcrumbList', function () use ($get, $seoDb): void {
+    $html = $get($seoDb, '/test-state/');
+    assertTrue(str_contains($html, 'application/ld+json'), 'missing JSON-LD');
+
+    preg_match('#<script type="application/ld\+json">(.*?)</script>#s', $html, $m);
+    $data = json_decode($m[1] ?? '', true);
+    assertTrue(is_array($data), 'JSON-LD must parse: ' . substr($m[1] ?? '', 0, 200));
+
+    $types = array_column($data['@graph'], '@type');
+    assertTrue(in_array('Dataset', $types, true), 'expected a Dataset');
+    assertTrue(in_array('BreadcrumbList', $types, true), 'expected breadcrumbs');
+});
+test('an seo_pages override replaces the generated metadata', function () use ($get, $seoDb): void {
+    (new SeoPageRepository($seoDb))->save('/test-state/', [
+        'page_type'        => 'state',
+        'title'            => 'Custom Title From Admin',
+        'meta_description' => 'Custom description from admin.',
+        'index_status'     => 'noindex',
+    ]);
+
+    $html = $get($seoDb, '/test-state/');
+    assertTrue(str_contains($html, '<title>Custom Title From Admin</title>'), 'override title not applied');
+    assertTrue(str_contains($html, 'Custom description from admin.'), 'override description not applied');
+    assertTrue(str_contains($html, 'content="noindex, follow"'), 'override noindex not applied');
+});
+test('pages without an override keep their generated metadata', function () use ($get, $seoDb): void {
+    $html = $get($seoDb, '/test-state/test-district/');
+    assertTrue(!str_contains($html, 'Custom Title From Admin'));
+    assertTrue(str_contains($html, 'Test-District मंडी भाव आज'));
+});
+
+echo "\nSitemaps and robots\n";
+test('robots.txt is generated with an absolute Sitemap line', function () use ($get, $seoDb): void {
+    $txt = $get($seoDb, '/robots.txt');
+    assertTrue(str_contains($txt, 'Disallow: /admin/'), 'admin must be disallowed');
+    assertTrue(str_contains($txt, 'Disallow: /api/'), 'internal endpoints must be disallowed');
+    assertTrue(str_contains($txt, 'Sitemap: http'), 'a fully-qualified sitemap URL is required, got: ' . $txt);
+});
+test('the sitemap index lists every section', function () use ($get, $seoDb): void {
+    SitemapGenerator::clearCache();
+    $xml = $get($seoDb, '/sitemap.xml');
+
+    assertTrue(str_contains($xml, '<sitemapindex'), 'not a sitemap index');
+    foreach (['states', 'districts', 'mandis', 'commodities', 'prices', 'static'] as $section) {
+        assertTrue(str_contains($xml, '/sitemaps/' . $section . '.xml'), "missing {$section}");
+    }
+    assertTrue(simplexml_load_string($xml) !== false, 'the index must be valid XML');
+});
+test('section sitemaps contain the real URLs', function () use ($get, $seoDb): void {
+    SitemapGenerator::clearCache();
+
+    $states = $get($seoDb, '/sitemaps/states.xml');
+    assertTrue(str_contains($states, '/test-state/'), 'state URL missing');
+    assertTrue(simplexml_load_string($states) !== false, 'must be valid XML');
+
+    $mandis = $get($seoDb, '/sitemaps/mandis.xml');
+    assertTrue(str_contains($mandis, '/test-state/test-district/test-sikar-mandi/'), 'mandi URL missing');
+
+    $prices = $get($seoDb, '/sitemaps/prices.xml');
+    assertTrue(str_contains($prices, '/test-sikar-mandi/test-mustard/'), 'mandi+crop URL missing');
+});
+test('entities with no price data are left out of the sitemap', function () use ($get, $seoDb): void {
+    SitemapGenerator::clearCache();
+    $seoDb->insert('states', ['name' => 'TEST-EMPTY', 'name_key' => 'testempty', 'slug' => 'test-empty', 'status' => 1]);
+
+    $xml = $get($seoDb, '/sitemaps/states.xml');
+    assertTrue(str_contains($xml, '/test-state/'), 'a state with data must be listed');
+    assertTrue(!str_contains($xml, '/test-empty/'), 'a state with no prices must not be listed');
+});
+test('an unknown sitemap section 404s instead of returning empty XML', function () use ($get, $seoDb): void {
+    $body = $get($seoDb, '/sitemaps/nonsense.xml');
+    assertTrue(str_contains($body, 'Sitemap not found'), 'got: ' . substr($body, 0, 120));
+});
+test('an import clears the cached sitemaps', function () use ($get, $seoDb, $feedPage, $importSettings): void {
+    SitemapGenerator::clearCache();
+    $get($seoDb, '/sitemap.xml'); // populates the cache
+
+    $cacheDir = rtrim((string) Config::get('app.paths.cache'), '/') . '/sitemaps';
+    assertTrue(glob($cacheDir . '/*.xml') !== [], 'the cache should have been written');
+
+    ImportFactory::make($seoDb, new DataGovApiClient($importSettings, new ArrayHttpClient([new HttpResponse(200, $feedPage(1), 5.0)])))
+        ->run(new ImportOptions([], null, 'test'));
+
+    assertSame([], glob($cacheDir . '/*.xml') ?: [], 'new prices must invalidate the sitemap cache');
+});
+
+echo "\nPrice chart\n";
+test('a multi-point series renders a line chart', function (): void {
+    $svg = (new SvgLineChart())->render([
+        ['price_date' => '2026-08-19', 'modal_price' => 5850],
+        ['price_date' => '2026-08-18', 'modal_price' => 5720],
+        ['price_date' => '2026-08-17', 'modal_price' => 5600],
+    ]);
+
+    assertTrue(str_contains($svg, '<svg'), 'expected an SVG');
+    assertTrue(str_contains($svg, 'polyline'), 'expected a line');
+    assertTrue(substr_count($svg, '<circle') === 3, 'one point per day');
+    assertTrue(str_contains($svg, 'role="img"'), 'the chart must be labelled for screen readers');
+    assertTrue(simplexml_load_string($svg) !== false, 'the SVG must be well-formed');
+});
+test('the chart plots oldest to newest', function (): void {
+    $svg = (new SvgLineChart())->render([
+        ['price_date' => '2026-08-19', 'modal_price' => 6000],
+        ['price_date' => '2026-08-17', 'modal_price' => 5000],
+    ]);
+    preg_match('/points="([^"]+)"/', $svg, $m);
+    [$first, $second] = explode(' ', $m[1]);
+    [, $y1] = array_map('floatval', explode(',', $first));
+    [, $y2] = array_map('floatval', explode(',', $second));
+    assertTrue($y1 > $y2, 'the older, lower price should sit lower on the chart');
+});
+test('an empty series renders nothing at all', function (): void {
+    assertSame('', (new SvgLineChart())->render([]));
+});
+test('a flat series does not divide by zero', function (): void {
+    $svg = (new SvgLineChart())->render([
+        ['price_date' => '2026-08-19', 'modal_price' => 5000],
+        ['price_date' => '2026-08-18', 'modal_price' => 5000],
+    ]);
+    assertTrue(str_contains($svg, '<svg'));
+    assertTrue(!str_contains($svg, 'NAN') && !str_contains($svg, 'INF'), 'no degenerate coordinates');
+});
+test('a single point still renders', function (): void {
+    $svg = (new SvgLineChart())->render([['price_date' => '2026-08-19', 'modal_price' => 5000]]);
+    assertTrue(str_contains($svg, '<circle'), 'expected the single point');
+    assertTrue(simplexml_load_string($svg) !== false);
+});
+test('the chart appears on a crop page with history', function () use ($get, $seoDb): void {
+    $html = $get($seoDb, '/test-state/test-district/test-sikar-mandi/test-mustard/');
+    assertTrue(str_contains($html, 'class="price-chart"'), 'the crop page should render its chart');
+});
+
+echo "\nListing filters\n";
+test('filtering by state narrows the listing', function () use ($get, $seoDb): void {
+    $all = $get($seoDb, '/mandi-bhav/');
+    assertTrue(str_contains($all, 'Test-Sikar'));
+
+    $filtered = $get($seoDb, '/mandi-bhav/', ['commodity' => 'test-mustard']);
+    assertTrue(str_contains($filtered, 'Test-Mustard'), 'the chosen crop should be listed');
+    assertTrue(str_contains($filtered, 'Test-Mustard मंडी भाव आज'), 'the heading should reflect the filter');
+    assertTrue(str_contains($filtered, 'content="noindex, follow"'), 'filtered views must not be indexed');
+});
+test('an unknown filter slug is ignored rather than emptying the page', function () use ($get, $seoDb): void {
+    $html = $get($seoDb, '/mandi-bhav/', ['state' => 'no-such-state']);
+    assertTrue(str_contains($html, 'Test-Sikar'), 'the unfiltered listing should still render');
+});
+test('the filter form offers only states and crops that have data', function () use ($get, $seoDb): void {
+    $html = $get($seoDb, '/mandi-bhav/');
+    assertTrue(str_contains($html, '<option value="test-state"'), 'state option missing');
+    assertTrue(!str_contains($html, '<option value="test-empty"'), 'a state with no data must not be offered');
 });
 
 echo "\n" . str_repeat('-', 50) . "\n";

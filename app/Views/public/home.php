@@ -64,12 +64,16 @@ use MandiUpdate\Helpers\Url;
 
 <section class="card seo-intro">
   <h2>मंडी भाव कैसे देखें</h2>
+  <?php if (!empty($intro)): ?>
+    <p><?= e((string) $intro) ?></p>
+  <?php else: ?>
   <p>
     MandiUpdate पर विभिन्न राज्यों की मंडियों में उपलब्ध नवीनतम कृषि उपज के भाव देखें। ऊपर दिए गए
     सर्च बॉक्स में मंडी, फसल या राज्य का नाम लिखें, या राज्य चुनकर जिला और मंडी तक पहुँचें। हर मंडी
     पेज पर उस दिन उपलब्ध सभी फसलों के न्यूनतम, अधिकतम और मॉडल भाव दिए जाते हैं, और हर फसल पेज पर
     पिछले दिनों के भाव की तुलना की जा सकती है।
   </p>
+  <?php endif; ?>
   <?php if ((int) $stats['total_records'] > 0): ?>
   <p class="muted">
     उपलब्ध डेटा: <strong><?= e(Format::indianNumber((int) $stats['total_records'])) ?></strong> भाव रिकॉर्ड ·

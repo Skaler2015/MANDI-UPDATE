@@ -11,6 +11,7 @@ $nav = [
     'imports'    => 'इम्पोर्ट लॉग',
     'api-health' => 'API हेल्थ',
     'api-test'   => 'API टेस्ट',
+    'seo'        => 'SEO',
 ];
 ?><!DOCTYPE html>
 <html lang="hi">

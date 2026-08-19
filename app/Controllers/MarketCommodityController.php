@@ -7,6 +7,7 @@ use MandiUpdate\Core\Request;
 use MandiUpdate\Helpers\Format;
 use MandiUpdate\Helpers\Trend;
 use MandiUpdate\Helpers\Url;
+use MandiUpdate\Services\Chart\SvgLineChart;
 
 /**
  * /{state}/{district}/{market}-mandi/{commodity}/ — one crop in one mandi,
@@ -70,6 +71,7 @@ final class MarketCommodityController extends BaseController
             'freshness'  => $this->dataFreshness($latestDate),
             'todayRows'  => $latestDate === null ? [] : $this->prices->rowsForDate($marketId, $commodityId, $latestDate),
             'series'     => $series,
+            'chart'      => (new SvgLineChart())->render($series),
             'trend'      => $trend,
             'range'      => $range,
             'ranges'     => self::RANGES,
@@ -81,12 +83,38 @@ final class MarketCommodityController extends BaseController
         $marketName = (string) $market['name'];
         $commodityName = (string) $commodity['name'];
 
+        $description = $marketName . ' मंडी में ' . $commodityName . ' का नवीनतम उपलब्ध भाव — न्यूनतम, अधिकतम '
+            . 'और मॉडल भाव के साथ पिछले दिनों का भाव इतिहास।'
+            . ($latestDate === null ? '' : ' भाव तिथि: ' . Format::hindiDate($latestDate) . '।');
+
+        $canonicalPath = Url::marketCommodity($stateSlug, $districtSlug, (string) $market['slug'], $commoditySlug);
+
+        $schema = $this->schema();
+        if ($series !== []) {
+            $dates = array_map(static fn (array $row): string => (string) $row['price_date'], $series);
+            $schema->dataset(
+                $marketName . ' मंडी ' . $commodityName . ' भाव',
+                $description,
+                $canonicalPath,
+                (string) min($dates),
+                (string) max($dates),
+                $marketName . ', ' . (string) $district['name'] . ', ' . (string) $state['name'] . ', India',
+                $this->licenseUrl(),
+                $this->seo->siteName()
+            );
+        }
+
         return $this->page([
-            'title'       => $marketName . ' मंडी ' . $commodityName . ' भाव आज | MandiUpdate',
-            'description' => $marketName . ' मंडी में ' . $commodityName . ' का नवीनतम उपलब्ध भाव — न्यूनतम, अधिकतम '
-                . 'और मॉडल भाव के साथ पिछले दिनों का भाव इतिहास।'
-                . ($latestDate === null ? '' : ' भाव तिथि: ' . Format::hindiDate($latestDate) . '।'),
-            'canonical'   => $this->canonical(Url::marketCommodity($stateSlug, $districtSlug, (string) $market['slug'], $commoditySlug)),
+            'title'       => $this->seo->title('seo_title_market_commodity', [
+                'market'    => $marketName,
+                'commodity' => $commodityName,
+                'district'  => (string) $district['name'],
+                'state'     => (string) $state['name'],
+            ]),
+            'description' => $description,
+            'canonical'   => $this->canonical($canonicalPath),
+            'path'        => $canonicalPath,
+            'schema'      => $schema,
             'robots'      => $latestDate === null ? 'noindex, follow' : ($range === '30' ? 'index, follow' : 'noindex, follow'),
             'breadcrumbs' => [
                 ['label' => 'होम', 'url' => '/'],

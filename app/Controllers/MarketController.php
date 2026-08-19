@@ -32,6 +32,8 @@ final class MarketController extends BaseController
         $latestDate = $this->prices->latestDateFor('market_id', $marketId);
         $scope = ['market_id' => $marketId];
 
+        $recentDates = $this->prices->recentDatesForMarket($marketId, 10);
+
         $content = $this->view->render('public.market', [
             'state'       => $state,
             'district'    => $district,
@@ -40,19 +42,44 @@ final class MarketController extends BaseController
             'freshness'   => $this->dataFreshness($latestDate),
             'prices'      => $latestDate === null ? [] : $this->prices->latestPrices($latestDate, $scope, 200),
             'crops'       => $latestDate === null ? [] : $this->prices->commoditiesForMarketOnDate($marketId, $latestDate),
-            'recentDates' => $this->prices->recentDatesForMarket($marketId, 10),
+            'recentDates' => $recentDates,
             'nearby'      => $this->prices->nearbyMarkets((int) $state['id'], (int) $district['id'], $marketId, 10),
             'adsense'     => $this->adsenseClient(),
         ]);
 
         $marketName = (string) $market['name'];
 
+        $description = $marketName . ' मंडी में उपलब्ध नवीनतम कृषि भाव — फसल, किस्म और ग्रेड के अनुसार '
+            . 'न्यूनतम, अधिकतम, मॉडल भाव और आवक।'
+            . ($latestDate === null ? '' : ' भाव तिथि: ' . Format::hindiDate($latestDate) . '।');
+
+        // Temporal coverage spans the dates actually held for this mandi.
+        $dates = array_map(static fn (array $row): string => (string) $row['price_date'], $recentDates);
+
+        $schema = $this->schema();
+        if ($latestDate !== null) {
+            $schema->dataset(
+                $marketName . ' मंडी भाव',
+                $description,
+                Url::market($stateSlug, $districtSlug, (string) $market['slug']),
+                $dates === [] ? $latestDate : (string) min($dates),
+                $dates === [] ? $latestDate : (string) max($dates),
+                $marketName . ', ' . (string) $district['name'] . ', ' . (string) $state['name'] . ', India',
+                $this->licenseUrl(),
+                $this->seo->siteName()
+            );
+        }
+
         return $this->page([
-            'title'       => $marketName . ' मंडी भाव आज — ' . (string) $district['name'] . ', ' . (string) $state['name'] . ' | MandiUpdate',
-            'description' => $marketName . ' मंडी में उपलब्ध नवीनतम कृषि भाव — फसल, किस्म और ग्रेड के अनुसार '
-                . 'न्यूनतम, अधिकतम, मॉडल भाव और आवक।'
-                . ($latestDate === null ? '' : ' भाव तिथि: ' . Format::hindiDate($latestDate) . '।'),
+            'title'       => $this->seo->title('seo_title_market', [
+                'market'   => $marketName,
+                'district' => (string) $district['name'],
+                'state'    => (string) $state['name'],
+            ]),
+            'description' => $description,
             'canonical'   => $this->canonical(Url::market($stateSlug, $districtSlug, (string) $market['slug'])),
+            'path'        => Url::market($stateSlug, $districtSlug, (string) $market['slug']),
+            'schema'      => $schema,
             'robots'      => $latestDate === null ? 'noindex, follow' : 'index, follow',
             'breadcrumbs' => [
                 ['label' => 'होम', 'url' => '/'],

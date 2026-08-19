@@ -64,6 +64,28 @@ final class PriceQueryRepository
         return is_string($value) ? $value : null;
     }
 
+    /**
+     * Most recent price date within an arbitrary scope, e.g. a state *and* a
+     * commodity together — which is what a filtered listing needs.
+     *
+     * @param array<string,int> $scope
+     */
+    public function latestDateForScope(array $scope): ?string
+    {
+        if ($scope === []) {
+            return $this->latestDate();
+        }
+
+        [$where, $params] = $this->scopeConditions($scope);
+
+        $value = $this->db->scalar(
+            'SELECT MAX(p.price_date) FROM mandi_prices p WHERE ' . implode(' AND ', $where),
+            $params
+        );
+
+        return is_string($value) ? $value : null;
+    }
+
     // --------------------------------------------------------------- listing
 
     /**

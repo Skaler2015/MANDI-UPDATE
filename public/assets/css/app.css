@@ -200,3 +200,29 @@ table.prices a:hover { text-decoration: underline; }
   .header-inner { align-items: center; }
   .mainnav { width: auto; margin: 0 0 0 auto; }
 }
+
+/* ------------------------------------------------------------ price chart */
+.chart-wrap { margin: 0 0 14px; }
+.chart-wrap figcaption { color: var(--muted); font-size: 0.85rem; margin-top: 6px; }
+.price-chart {
+  width: 100%; height: auto; display: block;
+  background: var(--green-050); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.price-chart .chart-grid { stroke: var(--line); stroke-width: 1; }
+.price-chart .chart-area { fill: rgba(46, 158, 79, 0.14); stroke: none; }
+.price-chart .chart-line { fill: none; stroke: var(--green-700); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.price-chart .chart-point { fill: var(--green-900); }
+.price-chart .chart-axis-label { fill: var(--muted); font-size: 12px; font-family: system-ui, sans-serif; }
+
+
+/* ---------------------------------------------------------------- filters */
+.filters { background: var(--green-050); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; margin: 0 0 18px; }
+.filters form { display: grid; grid-template-columns: 1fr; gap: 10px; align-items: end; }
+.filters label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 4px; }
+.filters select { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit; background: var(--white); color: var(--ink); }
+.filters .filter-actions { display: flex; gap: 8px; }
+.filters button { padding: 11px 18px; border: 0; border-radius: 8px; background: var(--green-700); color: var(--white); font: inherit; font-weight: 600; cursor: pointer; }
+.filters .reset { padding: 11px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--white); color: var(--ink); text-decoration: none; text-align: center; }
+.filters .active-note { margin: 10px 0 0; color: var(--muted); font-size: 0.88rem; }
+
+@media (min-width: 768px) { .filters form { grid-template-columns: 1fr 1fr auto; } }

@@ -38,6 +38,14 @@ function makeSqliteSchema(): PDO
         'CREATE TABLE import_record_errors (
             id INTEGER PRIMARY KEY AUTOINCREMENT, import_log_id INTEGER, reason TEXT, raw_record TEXT,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP)',
+        'CREATE TABLE site_settings (
+            setting_key TEXT PRIMARY KEY, setting_value TEXT, setting_group TEXT DEFAULT \'general\',
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP)',
+        'CREATE TABLE seo_pages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, page_type TEXT, entity_id INTEGER, path TEXT UNIQUE,
+            title TEXT, meta_description TEXT, canonical_url TEXT, og_image TEXT,
+            index_status TEXT DEFAULT \'index\', created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP)',
         'CREATE TABLE api_health_checks (
             id INTEGER PRIMARY KEY AUTOINCREMENT, checked_at TEXT, context TEXT, success INTEGER,
             http_status INTEGER, response_ms INTEGER, records_returned INTEGER, attempts INTEGER,

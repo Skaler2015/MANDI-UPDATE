@@ -22,6 +22,7 @@ use MandiUpdate\Core\Request;
 use MandiUpdate\Core\Session;
 use MandiUpdate\Core\View;
 use MandiUpdate\Models\ApiHealthRepository;
+use MandiUpdate\Models\SeoPageRepository;
 use MandiUpdate\Models\ImportLogRepository;
 use MandiUpdate\Models\MandiPriceRepository;
 use MandiUpdate\Models\TaxonomyRepository;
@@ -31,6 +32,9 @@ use MandiUpdate\Services\DataGov\ApiTestMarkdownWriter;
 use MandiUpdate\Services\DataGov\ApiTestService;
 use MandiUpdate\Services\DataGov\DataGovApiClient;
 use MandiUpdate\Services\DataGov\FieldMap;
+use MandiUpdate\Services\Seo\SeoSettings;
+use MandiUpdate\Services\Seo\SitemapGenerator;
+use MandiUpdate\Helpers\Url;
 use MandiUpdate\Services\Import\ImportFactory;
 use MandiUpdate\Services\Import\ImportLock;
 use MandiUpdate\Services\Import\ImportOptions;
@@ -46,7 +50,7 @@ Session::start();
 $view = new View((string) Config::get('app.paths.views'));
 $page = Request::enum(
     'page',
-    ['login', 'logout', 'dashboard', 'api-test', 'imports', 'import-detail', 'api-health'],
+    ['login', 'logout', 'dashboard', 'api-test', 'imports', 'import-detail', 'api-health', 'seo'],
     'dashboard'
 );
 
@@ -130,6 +134,15 @@ switch ($page) {
             'activePage'  => 'imports',
             'currentUser' => $currentUser,
             'content'     => renderImportDetail($view, $db),
+        ]);
+        break;
+
+    case 'seo':
+        echo $view->render('admin.layout', [
+            'title'       => 'SEO सेटिंग्स',
+            'activePage'  => 'seo',
+            'currentUser' => $currentUser,
+            'content'     => renderSeo($view, $db),
         ]);
         break;
 
@@ -403,6 +416,78 @@ function renderApiHealth(View $view, Database $db): string
                 : null,
         ],
         'checks' => $health->recent(25),
+    ]);
+}
+
+function renderSeo(View $view, Database $db): string
+{
+    $seo = new SeoSettings($db);
+    $repository = $seo->repository();
+    $seoPages = new SeoPageRepository($db);
+    $saved = null;
+
+    if (Request::isPost()) {
+        Csrf::requireValidToken();
+
+        switch (Request::post('action')) {
+            case 'save-settings':
+                $keys = array_merge(
+                    ['site_name', 'site_tagline', 'seo_title_suffix', 'seo_default_description',
+                     'seo_social_image', 'footer_note', 'search_console', 'analytics_id',
+                     'clarity_id', 'adsense_client', 'data_license_url'],
+                    array_keys(SeoSettings::TITLE_TEMPLATES)
+                );
+
+                $values = [];
+                foreach ($keys as $key) {
+                    $values[$key] = substr((string) Request::post($key, ''), 0, 1000);
+                }
+
+                $repository->setMany($values, 'seo');
+                SitemapGenerator::clearCache(); // titles feed nothing in the sitemap, but the cache is cheap to rebuild
+                $saved = 'सेटिंग्स सहेज दी गईं।';
+                break;
+
+            case 'save-override':
+                $path = '/' . trim((string) Request::post('path', ''), '/') . '/';
+                if ($path !== '//') {
+                    $seoPages->save($path, [
+                        'page_type'        => 'static',
+                        'title'            => substr((string) Request::post('title', ''), 0, 255) ?: null,
+                        'meta_description' => substr((string) Request::post('meta_description', ''), 0, 500) ?: null,
+                        'index_status'     => Request::post('index_status') === 'noindex' ? 'noindex' : 'index',
+                    ]);
+                    $saved = 'ओवरराइड सहेज दिया गया: ' . $path;
+                }
+                break;
+
+            case 'delete-override':
+                $seoPages->delete(Request::int('id', 0, 1));
+                $saved = 'ओवरराइड हटा दिया गया।';
+                break;
+
+            case 'clear-sitemap':
+                SitemapGenerator::clearCache();
+                $saved = 'साइटमैप कैश साफ़ कर दिया गया — अगली रिक्वेस्ट पर नया बनेगा।';
+                break;
+        }
+    }
+
+    $settings = [];
+    foreach (array_merge(
+        ['site_name', 'site_tagline', 'seo_title_suffix', 'seo_default_description', 'seo_social_image',
+         'footer_note', 'search_console', 'analytics_id', 'clarity_id', 'adsense_client', 'data_license_url'],
+        array_keys(SeoSettings::TITLE_TEMPLATES)
+    ) as $key) {
+        $settings[$key] = $repository->get($key, '');
+    }
+
+    return $view->render('admin.seo', [
+        'settings'    => $settings,
+        'templates'   => SeoSettings::TITLE_TEMPLATES,
+        'overrides'   => $seoPages->all(100),
+        'saved'       => $saved,
+        'sitemapUrl'  => Url::absolute('/sitemap.xml'),
     ]);
 }
 
