@@ -1,0 +1,24 @@
+# Environment / secrets — never commit
+.env
+.env.*
+!.env.example
+
+# Runtime storage
+/storage/logs/*
+/storage/cache/*
+!/storage/logs/.gitkeep
+!/storage/cache/.gitkeep
+
+# Local API test dumps (may contain raw API payloads)
+/storage/api-tests/*
+
+# Backups
+/storage/backups/*
+*.sql.gz
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/

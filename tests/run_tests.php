@@ -1,0 +1,419 @@
+<?php
+declare(strict_types=1);
+
+/**
+ * Offline test suite:  php tests/run_tests.php
+ *
+ * Exercises normalisation, field discovery, response parsing, retry behaviour
+ * and the duplicate rules. No network and no MySQL: HTTP is replayed through
+ * ArrayHttpClient and persistence runs against an in-memory SQLite database.
+ *
+ * ------------------------------------------------------------------------
+ * ABOUT THE FIXTURES
+ * Every record below is SYNTHETIC TEST DATA invented for this suite. The
+ * values are deliberately marked (TEST-STATE, TEST-MANDI …) so they can never
+ * be mistaken for real mandi prices, and the field *names* used here are
+ * hypothetical spellings chosen to exercise the discovery code — they are NOT
+ * a claim about what data.gov.in returns. The authoritative field names come
+ * from `php bin/api_test.php` run against the live API.
+ * ------------------------------------------------------------------------
+ */
+
+if (PHP_SAPI !== 'cli') {
+    http_response_code(403);
+    exit('Tests run on the command line only.');
+}
+
+require __DIR__ . '/../app/bootstrap.php';
+
+use MandiUpdate\Core\Database;
+use MandiUpdate\Core\Http\ArrayHttpClient;
+use MandiUpdate\Core\Http\HttpResponse;
+use MandiUpdate\Core\Redactor;
+use MandiUpdate\Helpers\Format;
+use MandiUpdate\Helpers\Str;
+use MandiUpdate\Models\MandiPriceRepository;
+use MandiUpdate\Models\TaxonomyRepository;
+use MandiUpdate\Services\DataGov\ApiResponseParser;
+use MandiUpdate\Services\DataGov\ApiSettings;
+use MandiUpdate\Services\DataGov\DataGovApiClient;
+use MandiUpdate\Services\DataGov\FieldMap;
+use MandiUpdate\Services\DataGov\RecordNormalizer;
+use MandiUpdate\Services\Import\PersistOutcome;
+use MandiUpdate\Services\Import\PricePersister;
+
+$passed = 0;
+$failed = 0;
+
+function test(string $name, callable $fn): void
+{
+    global $passed, $failed;
+
+    try {
+        $fn();
+        $passed++;
+        echo "  ✓ {$name}\n";
+    } catch (Throwable $e) {
+        $failed++;
+        echo "  ✗ {$name}\n      {$e->getMessage()}\n";
+    }
+}
+
+function assertTrue(bool $condition, string $message = 'expected true'): void
+{
+    if (!$condition) {
+        throw new RuntimeException($message);
+    }
+}
+
+function assertSame(mixed $expected, mixed $actual, string $message = ''): void
+{
+    if ($expected !== $actual) {
+        throw new RuntimeException(sprintf(
+            '%sexpected %s, got %s',
+            $message === '' ? '' : $message . ': ',
+            var_export($expected, true),
+            var_export($actual, true)
+        ));
+    }
+}
+
+echo "\nString helpers\n";
+test('squish collapses whitespace', function (): void {
+    assertSame('Shri Ganganagar', Str::squish("  Shri   Ganganagar \n"));
+});
+test('cleanName normalises casing', function (): void {
+    assertSame('Sikar', Str::cleanName('  SIKAR '));
+    assertSame('West Bengal', Str::cleanName('west   bengal'));
+});
+test('cleanName treats NA/-/null tokens as missing', function (): void {
+    foreach (['', ' ', '-', 'NA', 'n/a', 'NULL', 'Other'] as $token) {
+        assertSame(null, Str::cleanName($token), "token '{$token}'");
+    }
+});
+test('cleanName leaves Devanagari untouched', function (): void {
+    assertSame('सीकर', Str::cleanName('  सीकर '));
+});
+test('compareKey folds case and punctuation', function (): void {
+    assertSame(Str::compareKey('Shri Ganganagar'), Str::compareKey('shri-ganganagar'));
+    assertTrue(Str::compareKey('Sikar') !== Str::compareKey('Sikandra'));
+});
+test('slug builds URL-safe segments', function (): void {
+    assertSame('sikar-mandi', Str::slug('Sikar  Mandi'));
+    assertSame('shri-ganganagar', Str::slug('Shri Ganganagar'));
+});
+test('fieldKey canonicalises API field spellings', function (): void {
+    assertSame('modalprice', Str::fieldKey('Modal_Price'));
+    assertSame('modalprice', Str::fieldKey('Modal_x0020_Price'));
+    assertSame('modalprice', Str::fieldKey('modal price'));
+});
+
+echo "\nFormatting\n";
+test('Indian digit grouping', function (): void {
+    assertSame('5,400', Format::indianNumber(5400));
+    assertSame('12,34,567', Format::indianNumber(1234567));
+    assertSame('999', Format::indianNumber(999));
+});
+test('rupee formatting', function (): void {
+    assertSame('₹5,850', Format::rupees(5850));
+    assertSame('—', Format::rupees(null));
+});
+test('Hindi date formatting', function (): void {
+    assertSame('19 अगस्त 2026', Format::hindiDate('2026-08-19'));
+});
+
+echo "\nSecret redaction\n";
+test('registered secret is masked', function (): void {
+    Redactor::addSecret('super-secret-api-key-value');
+    assertTrue(!str_contains(Redactor::scrub('key=super-secret-api-key-value'), 'super-secret-api-key-value'));
+});
+test('unknown api-key query parameter is masked', function (): void {
+    $scrubbed = Redactor::scrub('https://api.example.com/x?api-key=abcdef1234567890&format=json');
+    assertTrue(!str_contains($scrubbed, 'abcdef1234567890'), 'key leaked: ' . $scrubbed);
+    assertTrue(str_contains($scrubbed, 'format=json'), 'other params must survive');
+});
+test('mask shows only the shape of a key', function (): void {
+    assertSame('NOT SET', Redactor::mask(null));
+    assertTrue(str_contains(Redactor::mask('abcdefghijklmnop'), '****'));
+});
+
+echo "\nResponse parsing\n";
+$parser = new ApiResponseParser();
+test('envelope with records is parsed', function () use ($parser): void {
+    $page = $parser->parse('{"status":"ok","total":2,"count":1,"limit":1,"offset":0,"records":[{"a":"1"}]}');
+    assertSame(1, count($page->records));
+    assertSame(2, $page->total);
+    assertSame('ok', $page->status);
+    assertTrue(in_array('records', $page->envelopeKeys, true));
+});
+test('bare array of records is accepted', function () use ($parser): void {
+    $page = $parser->parse('[{"a":"1"},{"a":"2"}]');
+    assertSame(2, count($page->records));
+});
+test('XML response is reported, not parsed', function () use ($parser): void {
+    try {
+        $parser->parse('<?xml version="1.0"?><result/>', 'application/xml');
+        throw new RuntimeException('expected an exception');
+    } catch (RuntimeException $e) {
+        assertTrue(str_contains($e->getMessage(), 'XML'), $e->getMessage());
+    }
+});
+test('missing record list names the keys that were present', function () use ($parser): void {
+    try {
+        $parser->parse('{"status":"error","message":"Invalid API key"}');
+        throw new RuntimeException('expected an exception');
+    } catch (RuntimeException $e) {
+        assertTrue(str_contains($e->getMessage(), 'status'), $e->getMessage());
+        assertTrue(str_contains($e->getMessage(), 'Invalid API key'), $e->getMessage());
+    }
+});
+
+echo "\nField discovery\n";
+test('snake_case spellings resolve', function (): void {
+    $map = (new FieldMap())->resolve(['state', 'district', 'market', 'commodity', 'variety', 'grade', 'arrival_date', 'min_price', 'max_price', 'modal_price']);
+    assertTrue($map->isUsable(), 'required fields: ' . implode(',', $map->missingRequired));
+    assertSame('modal_price', $map->key('modal_price'));
+});
+test('Title_Case and _x0020_ spellings resolve to the same canonical fields', function (): void {
+    $map = (new FieldMap())->resolve(['State', 'District', 'Market', 'Commodity', 'Arrival_Date', 'Modal_x0020_Price', 'Min_x0020_Price']);
+    assertTrue($map->isUsable(), 'required fields missing: ' . implode(',', $map->missingRequired));
+    assertSame('Modal_x0020_Price', $map->key('modal_price'));
+    assertSame('Min_x0020_Price', $map->key('min_price'));
+});
+test('missing required fields are reported, not guessed', function (): void {
+    $map = (new FieldMap())->resolve(['state', 'district', 'market', 'commodity', 'arrival_date']);
+    assertTrue(!$map->isUsable());
+    assertSame(['modal_price'], $map->missingRequired);
+});
+test('unrecognised fields are listed with suggestions', function (): void {
+    $map = (new FieldMap())->resolve(['state', 'district', 'market', 'commodity', 'arrival_date', 'modal_price', 'msp_price_reference']);
+    assertTrue(in_array('msp_price_reference', $map->unmapped, true));
+});
+test('a pinned mapping wins over discovery', function (): void {
+    $map = (new FieldMap(['modal_price' => 'custom_modal']))
+        ->resolve(['state', 'district', 'market', 'commodity', 'arrival_date', 'custom_modal', 'modal_price']);
+    assertSame('custom_modal', $map->key('modal_price'));
+});
+
+echo "\nRecord normalisation\n";
+$fields = (new FieldMap())->resolve(['state', 'district', 'market', 'commodity', 'variety', 'grade', 'arrival_date', 'min_price', 'max_price', 'modal_price', 'arrivals']);
+$normalizer = new RecordNormalizer($fields);
+
+/** SYNTHETIC TEST RECORD — not real mandi data. */
+$sampleRecord = [
+    'state'        => 'TEST-STATE',
+    'district'     => 'TEST-DISTRICT',
+    'market'       => 'TEST-MANDI',
+    'commodity'    => 'TEST-CROP',
+    'variety'      => 'Other',
+    'grade'        => 'FAQ',
+    'arrival_date' => '19/08/2026',
+    'min_price'    => '5,400',
+    'max_price'    => '6100',
+    'modal_price'  => '5850',
+    'arrivals'     => '12.5',
+];
+
+test('a well-formed record normalises', function () use ($normalizer, $sampleRecord): void {
+    $result = $normalizer->normalize($sampleRecord);
+    assertTrue($result->valid, $result->errorSummary());
+    assertSame('2026-08-19', $result->price->priceDate);
+    assertSame(5400.0, $result->price->minPrice);
+    assertSame(5850.0, $result->price->modalPrice);
+    assertSame(12.5, $result->price->arrival);
+    assertSame(null, $result->price->variety, '"Other" carries no information');
+    assertSame('FAQ', $result->price->grade);
+});
+test('currency symbols and separators are stripped', function () use ($normalizer, $sampleRecord): void {
+    $result = $normalizer->normalize(['modal_price' => '₹ 5,850', 'min_price' => 'Rs 5400'] + $sampleRecord);
+    assertTrue($result->valid, $result->errorSummary());
+    assertSame(5850.0, $result->price->modalPrice);
+});
+test('a missing modal price is rejected with a reason', function () use ($normalizer, $sampleRecord): void {
+    $record = $sampleRecord;
+    $record['modal_price'] = '';
+    $result = $normalizer->normalize($record);
+    assertTrue(!$result->valid);
+    assertTrue(str_contains($result->errorSummary(), 'modal_price'), $result->errorSummary());
+    assertSame($record, $result->raw, 'the raw record travels with the failure');
+});
+test('an unparseable date is rejected', function () use ($normalizer, $sampleRecord): void {
+    $result = $normalizer->normalize(['arrival_date' => 'not-a-date'] + $sampleRecord);
+    assertTrue(!$result->valid);
+    assertTrue(str_contains($result->errorSummary(), 'arrival_date'), $result->errorSummary());
+});
+test('a future date is rejected', function () use ($normalizer, $sampleRecord): void {
+    $result = $normalizer->normalize(['arrival_date' => (new DateTimeImmutable('+10 days'))->format('d/m/Y')] + $sampleRecord);
+    assertTrue(!$result->valid);
+    assertTrue(str_contains($result->errorSummary(), 'future'), $result->errorSummary());
+});
+test('min > max is kept but flagged', function () use ($normalizer, $sampleRecord): void {
+    $result = $normalizer->normalize(['min_price' => '7000', 'max_price' => '6000'] + $sampleRecord);
+    assertTrue($result->valid, $result->errorSummary());
+    assertTrue($result->warnings !== [], 'expected a warning');
+});
+test('missing state is rejected', function () use ($normalizer, $sampleRecord): void {
+    $result = $normalizer->normalize(['state' => '  '] + $sampleRecord);
+    assertTrue(!$result->valid);
+    assertTrue(str_contains($result->errorSummary(), 'state'), $result->errorSummary());
+});
+test('the record hash ignores casing and spacing', function () use ($normalizer, $sampleRecord): void {
+    $a = $normalizer->normalize($sampleRecord)->price->recordHash();
+    $b = $normalizer->normalize(['market' => ' test-mandi ', 'state' => 'test-state'] + $sampleRecord)->price->recordHash();
+    assertSame($a, $b);
+});
+test('the record hash separates different commodities', function () use ($normalizer, $sampleRecord): void {
+    $a = $normalizer->normalize($sampleRecord)->price->recordHash();
+    $b = $normalizer->normalize(['commodity' => 'TEST-CROP-2'] + $sampleRecord)->price->recordHash();
+    assertTrue($a !== $b);
+});
+
+echo "\nAPI client behaviour\n";
+$settings = new ApiSettings('https://api.example.test/resource', 'test-resource-id', 'test-key-1234567890', 'json', 5, 2, 2, 0, 10, 3, 0);
+
+test('the request URL carries key, format, limit and offset', function () use ($settings): void {
+    $client = new DataGovApiClient($settings, new ArrayHttpClient([]));
+    $url = $client->buildUrl(10, 20, ['state' => 'Rajasthan']);
+    assertTrue(str_contains($url, 'api-key=test-key-1234567890'));
+    assertTrue(str_contains($url, 'format=json'));
+    assertTrue(str_contains($url, 'limit=10'));
+    assertTrue(str_contains($url, 'offset=20'));
+    assertTrue(str_contains(urldecode($url), 'filters[state]=Rajasthan'), urldecode($url));
+});
+test('the displayed URL never contains the key', function () use ($settings): void {
+    $client = new DataGovApiClient($settings, new ArrayHttpClient([]));
+    assertTrue(!str_contains($client->buildRedactedUrl(10, 0), 'test-key-1234567890'));
+});
+test('a 500 is retried and then succeeds', function () use ($settings): void {
+    $http = new ArrayHttpClient([
+        new HttpResponse(500, 'upstream error', 12.0),
+        new HttpResponse(200, '{"records":[{"state":"TEST-STATE"}]}', 15.0),
+    ]);
+    $result = (new DataGovApiClient($settings, $http))->fetchPage(1);
+    assertTrue($result->ok, (string) $result->error);
+    assertSame(2, $result->attempts);
+});
+test('a 401 is not retried', function () use ($settings): void {
+    $http = new ArrayHttpClient([
+        new HttpResponse(401, 'invalid key', 5.0),
+        new HttpResponse(200, '{"records":[]}', 5.0),
+    ]);
+    $result = (new DataGovApiClient($settings, $http))->fetchPage(1);
+    assertTrue(!$result->ok);
+    assertSame(1, $result->attempts, 'a rejected key must not be retried');
+    assertTrue(str_contains((string) $result->error, 'API key'), (string) $result->error);
+});
+test('a network timeout is retried up to the configured limit', function () use ($settings): void {
+    $http = new ArrayHttpClient([
+        new HttpResponse(0, '', 1.0, 'cURL error 28: timed out'),
+        new HttpResponse(0, '', 1.0, 'cURL error 28: timed out'),
+        new HttpResponse(0, '', 1.0, 'cURL error 28: timed out'),
+    ]);
+    $result = (new DataGovApiClient($settings, $http))->fetchPage(1);
+    assertTrue(!$result->ok);
+    assertSame(3, $result->attempts, 'maxRetries=2 means 3 attempts');
+});
+test('failures are values, not exceptions', function () use ($settings): void {
+    $result = (new DataGovApiClient($settings, new ArrayHttpClient([new HttpResponse(503, 'down', 1.0)])))->fetchPage(1);
+    assertTrue(!$result->ok);
+    assertTrue($result->error !== null);
+});
+test('pagination stops when a short page comes back', function () use ($settings): void {
+    $full = '{"records":[' . implode(',', array_fill(0, 10, '{"state":"TEST-STATE"}')) . ']}';
+    $http = new ArrayHttpClient([
+        new HttpResponse(200, $full, 5.0),
+        new HttpResponse(200, '{"records":[{"state":"TEST-STATE"}]}', 5.0),
+    ]);
+    $client = new DataGovApiClient($settings, $http);
+    $pages = 0;
+    $client->fetchAll([], null, function () use (&$pages): void {
+        $pages++;
+    });
+    assertSame(2, $pages);
+    assertTrue(str_contains($http->requestedUrls[1], 'offset=10'), $http->requestedUrls[1]);
+});
+test('pagination cannot exceed the configured page ceiling', function () use ($settings): void {
+    $full = '{"records":[' . implode(',', array_fill(0, 10, '{"state":"TEST-STATE"}')) . ']}';
+    $http = new ArrayHttpClient(array_fill(0, 20, new HttpResponse(200, $full, 1.0)));
+    $client = new DataGovApiClient($settings, $http);
+    $client->fetchAll();
+    assertSame(3, count($http->requestedUrls), 'maxPages=3');
+});
+
+echo "\nDuplicate handling (SQLite)\n";
+$pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+// Minimal SQLite mirror of the MySQL schema — test scaffolding only. The
+// authoritative schema is database/migrations/*.sql.
+$pdo->exec('CREATE TABLE states (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, name_key TEXT, slug TEXT)');
+$pdo->exec('CREATE TABLE districts (id INTEGER PRIMARY KEY AUTOINCREMENT, state_id INTEGER, name TEXT, name_key TEXT, slug TEXT)');
+$pdo->exec('CREATE TABLE markets (id INTEGER PRIMARY KEY AUTOINCREMENT, state_id INTEGER, district_id INTEGER, name TEXT, name_key TEXT, slug TEXT)');
+$pdo->exec('CREATE TABLE commodities (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, name_key TEXT, slug TEXT)');
+$pdo->exec('CREATE TABLE mandi_prices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, price_date TEXT, state_id INTEGER, district_id INTEGER,
+    market_id INTEGER, commodity_id INTEGER, variety TEXT, grade TEXT, min_price REAL, max_price REAL,
+    modal_price REAL, arrival REAL, source TEXT, source_record_id TEXT, record_hash TEXT UNIQUE,
+    is_manually_edited INTEGER DEFAULT 0, imported_at TEXT)');
+
+Database::setTestConnection($pdo);
+$db = Database::instance();
+$taxonomy = new TaxonomyRepository($db);
+$prices = new MandiPriceRepository($db);
+$persister = new PricePersister($taxonomy, $prices);
+$price = $normalizer->normalize($sampleRecord)->price;
+
+test('the first import inserts', function () use ($persister, $price): void {
+    assertSame(PersistOutcome::INSERT, $persister->persist($price)->action);
+});
+test('re-importing the same record inserts nothing', function () use ($persister, $price, $prices): void {
+    $outcome = $persister->persist($price);
+    assertSame(PersistOutcome::SKIP, $outcome->action, $outcome->reason);
+    assertSame(1, $prices->countAll(), 'no duplicate row');
+});
+test('a differently-cased duplicate still matches', function () use ($persister, $normalizer, $sampleRecord, $prices): void {
+    $variant = $normalizer->normalize(['market' => 'test-mandi', 'state' => 'test-state'] + $sampleRecord)->price;
+    assertSame(PersistOutcome::SKIP, $persister->persist($variant)->action);
+    assertSame(1, $prices->countAll());
+});
+test('a changed price updates in place', function () use ($persister, $normalizer, $sampleRecord, $prices): void {
+    $changed = $normalizer->normalize(['modal_price' => '5900'] + $sampleRecord)->price;
+    $outcome = $persister->persist($changed);
+    assertSame(PersistOutcome::UPDATE, $outcome->action, $outcome->reason);
+    assertTrue(isset($outcome->changes['modal_price']));
+    assertSame(1, $prices->countAll(), 'an update must not add a row');
+    assertSame(5900.0, (float) $prices->findByHash($changed->recordHash())['modal_price']);
+});
+test('a null from the feed does not erase a stored value', function () use ($persister, $normalizer, $sampleRecord, $prices, $price): void {
+    // The row now holds modal 5900 from the previous test; resend it with the
+    // min price missing, so the only difference is the absent field.
+    $stripped = ['modal_price' => '5900', 'min_price' => ''] + $sampleRecord;
+    $outcome = $persister->persist($normalizer->normalize($stripped)->price);
+    assertSame(PersistOutcome::SKIP, $outcome->action, $outcome->reason);
+    assertSame(5400.0, (float) $prices->findByHash($price->recordHash())['min_price']);
+});
+test('a manually edited row is not overwritten by the feed', function () use ($persister, $normalizer, $sampleRecord, $prices, $db, $price): void {
+    $db->run('UPDATE mandi_prices SET is_manually_edited = 1 WHERE record_hash = :h', ['h' => $price->recordHash()]);
+    $changed = $normalizer->normalize(['modal_price' => '9999'] + $sampleRecord)->price;
+    $outcome = $persister->persist($changed);
+    assertSame(PersistOutcome::SKIP, $outcome->action);
+    assertTrue(str_contains($outcome->reason, 'manually edited'), $outcome->reason);
+    assertSame(5900.0, (float) $prices->findByHash($price->recordHash())['modal_price']);
+    $db->run('UPDATE mandi_prices SET is_manually_edited = 0 WHERE record_hash = :h', ['h' => $price->recordHash()]);
+});
+test('taxonomy rows are reused, not duplicated', function () use ($persister, $normalizer, $sampleRecord, $db): void {
+    $other = $normalizer->normalize(['commodity' => 'TEST-CROP-2'] + $sampleRecord)->price;
+    $persister->persist($other);
+    assertSame(1, (int) $db->scalar('SELECT COUNT(*) FROM markets'));
+    assertSame(2, (int) $db->scalar('SELECT COUNT(*) FROM commodities'));
+});
+test('a dry run writes nothing', function () use ($taxonomy, $prices, $normalizer, $sampleRecord, $db): void {
+    $before = (int) $db->scalar('SELECT COUNT(*) FROM mandi_prices');
+    $dry = new PricePersister($taxonomy, $prices, true);
+    $outcome = $dry->persist($normalizer->normalize(['market' => 'TEST-MANDI-NEW'] + $sampleRecord)->price);
+    assertSame(PersistOutcome::INSERT, $outcome->action);
+    assertTrue($outcome->newEntities !== [], 'a new market should be reported');
+    assertSame($before, (int) $db->scalar('SELECT COUNT(*) FROM mandi_prices'), 'dry run must not write');
+});
+
+echo "\n" . str_repeat('-', 50) . "\n";
+printf("%d passed, %d failed\n\n", $passed, $failed);
+exit($failed === 0 ? 0 : 1);

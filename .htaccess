@@ -1,0 +1,23 @@
+# Fallback protection for hosts where the domain points at the PROJECT ROOT
+# instead of public/ (a common Hostinger setup mistake).
+#
+# The correct configuration is: document root -> public/. This file is the
+# safety net if that has not been done, and it is harmless when it has.
+
+Options -Indexes
+
+# Absolutely never serve secrets, code, logs or the database schema.
+<FilesMatch "^\.env|^\.env\..*|composer\.(json|lock)$|\.(sql|log|md|sh|ini|bak)$">
+    Require all denied
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Block direct access to application directories.
+    RewriteRule ^(app|config|database|storage|tests|bin|cron)(/|$) - [F,L]
+
+    # Serve the site from public/ when the document root is the project root.
+    RewriteCond %{REQUEST_URI} !^/public/
+    RewriteRule ^(.*)$ public/$1 [L]
+</IfModule>

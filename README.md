@@ -1,0 +1,287 @@
+# MandiUpdate
+
+**आज का मंडी भाव, हर मंडी की अपडेट** — an automated Indian mandi (agricultural
+market) price portal built on plain PHP 8.2+ and MySQL 8, deployable on ordinary
+shared hosting (Hostinger) with no Docker, Node.js or Composer step.
+
+Price data comes from the Government of India open data platform
+[data.gov.in](https://data.gov.in), resource
+`9ef84628-d588-465a-a308-a864a34d0070` (*Current Daily Price of Various
+Commodities from Various Markets*). Nothing is entered by hand, and no price is
+ever invented — if the feed has not delivered data, the site says so.
+
+---
+
+## Current status — Phase 1 complete, API verification pending
+
+Development follows the phase plan in the project brief.
+
+| Phase | Scope | State |
+|---|---|---|
+| 1 | Project structure, database schema, secure API config, admin login | **done** |
+| 2 | API connection, API test tooling, importer, normalisation | **tooling done; the live API request is still unverified — see below** |
+| 3 | Cron, duplicate protection, import logs, error handling | duplicate protection + logging schema done; cron importer pending Phase 2 sign-off |
+| 4 | Home / state / district / mandi / commodity pages | not started |
+| 5 | SEO, sitemap, schema.org, canonical URLs | not started |
+| 6 | Price history, charts, search, filters | not started |
+| 7 | Performance, security audit, mobile polish, deployment | not started |
+
+### ⚠️ The live API request has not been made yet
+
+The brief's first task requires a **real** request to data.gov.in, so that field
+names are read off an actual response rather than assumed. That request could
+not be completed in the environment this code was written in: outbound access to
+`api.data.gov.in` and `data.gov.in` is blocked there by network policy
+(the proxy answers `403` to `CONNECT`, i.e. `cURL error 56: CONNECT tunnel
+failed`).
+
+Consequently:
+
+* **No field name in this repository is presented as verified.** The application
+  discovers field names from the response it receives and reports what it found;
+  `config/api.php` ships with an **empty** `field_map` on purpose.
+* **The importer and the public price pages are not built yet**, exactly as the
+  brief requires — they wait on a successful API test.
+
+Run this from a host that can reach data.gov.in (your laptop, or Hostinger over
+SSH) and the verification completes in one command:
+
+```bash
+php bin/api_test.php --limit=5 --probe --report=storage/api-tests/report.md
+```
+
+See [`docs/PHASE-1-REPORT.md`](docs/PHASE-1-REPORT.md) for exactly what was
+built, what was verified, and what that command will confirm.
+
+---
+
+## Requirements
+
+* PHP **8.2+** with `pdo_mysql`, `curl`, `mbstring`, `json`, `openssl`
+* MySQL **8.0+** (or MariaDB 10.6+)
+* Apache with `mod_rewrite` (Hostinger default), or Nginx with equivalent rules
+* An API key from <https://data.gov.in> (free registration)
+
+No Composer, no Node.js, no build step. Upload and run.
+
+---
+
+## Installation
+
+```bash
+git clone https://github.com/Skaler2015/MANDI-UPDATE.git mandiupdate
+cd mandiupdate
+
+cp .env.example .env
+```
+
+Edit `.env` and fill in at least:
+
+```env
+APP_URL=https://your-domain.tld
+DB_DATABASE=…
+DB_USERNAME=…
+DB_PASSWORD=…
+MANDI_API_KEY=…          # from data.gov.in
+APP_KEY=…                # php -r "echo bin2hex(random_bytes(32)), PHP_EOL;"
+CRON_SECRET=…            # same generator
+```
+
+Then create the schema and the first admin user:
+
+```bash
+php bin/migrate.php            # apply migrations
+php bin/migrate.php --status   # show what is applied / pending
+
+php bin/create_admin.php "Your Name" you@example.com
+```
+
+The password is typed at the prompt (never passed as an argument, so it stays
+out of shell history and `ps`), and must be at least 12 characters.
+
+### Verify the API before anything else
+
+```bash
+php bin/api_test.php --limit=5 --probe --report=storage/api-tests/report.md
+```
+
+The same thing is available in the browser at **`/admin/?page=api-test`** for
+logged-in admins only. Both report:
+
+1. HTTP status, attempts, response time, and the request URL **with the key redacted**;
+2. the response envelope's top-level keys and any field definitions it declares;
+3. **the exact field names present in the records**;
+4. how those names map onto the application's canonical fields, plus anything unmatched;
+5. the first record verbatim;
+6. normalisation results, including every rejected record and why;
+7. a **dry-run database preview** — what would be inserted, updated or skipped as a duplicate (nothing is written);
+8. which filter spelling the API actually honours (`filters[state]` vs `filters[state.keyword]`).
+
+Exit codes: `0` success, `1` the request failed, `2` the request succeeded but a
+required field could not be mapped.
+
+Once the mapping is confirmed, pin it in `config/api.php`:
+
+```php
+'field_map' => [
+    'state'       => 'state',        // use the values the report printed,
+    'modal_price' => 'modal_price',  // not these placeholders
+    // …
+],
+```
+
+Pinning turns a silent upstream rename into a loud error instead of a guess.
+
+---
+
+## Deploying on Hostinger
+
+1. **Upload** the project *outside* `public_html`, e.g. to `/home/uXXXX/mandiupdate`.
+2. **Point the domain's document root at `public/`**
+   (hPanel → Websites → Manage → Advanced → *Change website root* → `mandiupdate/public`).
+   Only `public/` is then reachable over HTTP; `.env`, `app/`, `config/` and
+   `storage/` sit above the web root.
+3. If the host will not let you move the document root, upload the project into
+   `public_html` anyway — the root `.htaccess` rewrites requests into `public/`
+   and denies `.env`, `app/`, `config/`, `storage/`, `bin/` and `database/`.
+   Moving the root is still the better option.
+4. **Permissions**: `storage/` must be writable by PHP (`chmod 750`, or `775` if
+   PHP runs as a different user). Everything else can be read-only.
+5. **PHP version**: set 8.2 or newer in hPanel → Advanced → PHP Configuration.
+6. **HTTPS**: enable the free SSL certificate; `public/.htaccess` already forces
+   HTTPS, and `SESSION_SECURE_COOKIE=true` requires it.
+
+### Cron (Phase 3)
+
+The importer itself arrives in Phase 3 (see `cron/README.md`); the schedule it
+will use is below, so hosting can be prepared now.
+
+hPanel → Advanced → Cron Jobs → *Create new cron job*, "Custom" schedule:
+
+```
+# hourly, on the hour — the default cadence
+0 * * * * /usr/bin/php /home/uXXXX/mandiupdate/cron/import_mandi_prices.php >> /home/uXXXX/mandiupdate/storage/logs/cron.log 2>&1
+```
+
+Other supported cadences (`IMPORT_FREQUENCY_MINUTES` in `.env` must match):
+
+| Frequency | Cron expression |
+|---|---|
+| 15 minutes | `*/15 * * * *` |
+| 30 minutes | `*/30 * * * *` |
+| hourly (default) | `0 * * * *` |
+| 2 hours | `0 */2 * * *` |
+| 6 hours | `0 */6 * * *` |
+| once daily, 06:00 IST | `0 6 * * *` |
+
+Do not schedule tighter than 15 minutes: this is a shared government endpoint,
+and the client already throttles, retries with exponential backoff and caps
+pagination.
+
+If CLI cron is unavailable, Phase 3 also provides a token-protected web endpoint
+(`/cron/import-mandi-prices.php?token=CRON_SECRET`), callable from an external
+scheduler. It is rate-limited and rejects requests without the secret.
+
+---
+
+## Backups
+
+Manual dump (Hostinger SSH):
+
+```bash
+mkdir -p storage/backups
+mysqldump --single-transaction --quick --default-character-set=utf8mb4 \
+  -u "$DB_USERNAME" -p "$DB_DATABASE" | gzip > storage/backups/mandiupdate-$(date +%F).sql.gz
+```
+
+`storage/backups/` is git-ignored and sits above the document root, so dumps are
+never downloadable over HTTP. Keep off-site copies as well.
+
+Hostinger also provides automatic backups: hPanel → Files → Backups → *Database
+backups*. Enable them and check the retention period; on shared plans it is
+often shorter than you expect.
+
+Restore:
+
+```bash
+gunzip < storage/backups/mandiupdate-2026-08-19.sql.gz | mysql -u USER -p DATABASE
+```
+
+---
+
+## Security
+
+* **The API key never leaves the server.** It is read from `.env` into an
+  in-process store (never `$_ENV`/`getenv()`, so a stray `phpinfo()` cannot leak
+  it), never rendered into HTML or JavaScript, and `Redactor` masks it in logs,
+  admin output and saved samples — including keys this process has never seen,
+  via an `api-key=` pattern rule.
+* All SQL goes through PDO prepared statements with emulation disabled.
+* Admin sessions: `HttpOnly`, `SameSite=Lax`, `Secure` over HTTPS, strict mode,
+  id regenerated on login, idle timeout.
+* CSRF tokens on every admin POST, compared with `hash_equals`.
+* Login attempts are rate-limited per IP **and** per email, with a lockout window.
+* Passwords use `password_hash()` and are transparently rehashed when PHP's
+  default algorithm changes.
+* Output escaping via `e()` in every template; the admin panel sends a strict
+  Content-Security-Policy and `X-Robots-Tag: noindex`.
+* `.env` is git-ignored and denied by both `.htaccess` files.
+
+Report a security problem privately rather than in a public issue.
+
+---
+
+## Project layout
+
+```
+public/              ← the only web-exposed directory (document root)
+  index.php            public front controller
+  admin/index.php      admin front controller (login, dashboard, API test)
+  assets/css/          app.css (public), admin.css
+  robots.txt, .htaccess
+app/
+  Core/                Env, Config, Database, Session, Csrf, Auth, Logger,
+                       Redactor, RateLimiter, Request, View, Http/
+  Models/              repositories (users, taxonomy, prices, import logs, health)
+  Services/DataGov/    API client, response parser, field discovery,
+                       normalisation, API test service + report writers
+  Services/Import/     duplicate-safe persister (dry-run capable)
+  Helpers/             Str, Format, template functions
+  Views/               admin/ and public/ templates
+config/              app.php, database.php, api.php
+database/migrations/ MySQL schema, applied in filename order
+bin/                 migrate.php, create_admin.php, api_test.php
+cron/                Phase 3 importer (see cron/README.md)
+storage/             logs/, cache/, api-tests/, backups/  (git-ignored)
+tests/run_tests.php  offline suite — no network, no MySQL
+docs/                phase reports
+```
+
+## Tests
+
+```bash
+php tests/run_tests.php
+```
+
+47 assertions covering normalisation, field discovery, response parsing, retry
+and pagination behaviour, secret redaction, and the duplicate rules. HTTP is
+replayed through a fake transport and persistence runs on in-memory SQLite, so
+the suite needs neither network access nor a database.
+
+Test fixtures are clearly marked synthetic (`TEST-STATE`, `TEST-MANDI`) and
+never touch the production database.
+
+## Data source and attribution
+
+Prices are published by the Government of India on
+[data.gov.in](https://data.gov.in) and originate from AGMARKNET reporting.
+**Before going to production**, confirm the resource's current licence and terms
+on its data.gov.in page — particularly for advertising-supported use — and
+attribute exactly as the licence requires, no more.
+
+Prices vary by mandi, quality, variety, grade, arrival and trading conditions.
+Users must verify important transactions with the relevant mandi.
+
+## Licence
+
+Not yet chosen. Add one before publishing.

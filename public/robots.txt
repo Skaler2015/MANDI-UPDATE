@@ -1,0 +1,17 @@
+# MandiUpdate — robots.txt
+# Public price pages are crawlable; the admin panel and internal endpoints are not.
+
+User-agent: *
+Allow: /
+
+Disallow: /admin/
+Disallow: /admin
+Disallow: /cron/
+Disallow: /login
+Disallow: /*?search=
+Disallow: /*?q=
+Disallow: /*?page=
+Disallow: /*?sort=
+
+# A sitemap is generated in Phase 5, once real price pages exist. Add:
+# Sitemap: https://mandiupdate.in/sitemap.xml
