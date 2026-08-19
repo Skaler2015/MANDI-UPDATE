@@ -153,7 +153,7 @@ final class SchemaBuilder
 
         return $json === false
             ? ''
-            : '<script type="application/ld+json">' . $json . '</script>';
+            : '<script type="application/ld+json" ' . \MandiUpdate\Core\Security::nonceAttribute() . '>' . $json . '</script>';
     }
 
     private function absolute(string $path): string

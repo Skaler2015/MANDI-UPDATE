@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace MandiUpdate\Controllers;
 
+use MandiUpdate\Core\RateLimiter;
 use MandiUpdate\Core\Request;
 use MandiUpdate\Helpers\Str;
 use MandiUpdate\Helpers\Url;
@@ -18,12 +19,17 @@ final class SearchController extends BaseController
     public function handle(): string
     {
         $query = Str::limit((string) Request::get('q', ''), 80, '');
-        $results = $query === '' ? [] : $this->prices->search($query, 30);
+
+        // Search hits the database on every request and cannot be page-cached,
+        // so it is rate-limited per IP.
+        $throttled = $query !== '' && !(new RateLimiter())->hit('search:' . Request::ip(), 60, 60);
+        $results = ($query === '' || $throttled) ? [] : $this->prices->search($query, 30);
 
         $content = $this->view->render('public.search', [
-            'query'   => $query,
-            'results' => $results,
-            'states'  => $this->prices->statesWithData(12),
+            'query'     => $query,
+            'results'   => $results,
+            'states'    => $this->prices->statesWithData(12),
+            'throttled' => $throttled,
         ]);
 
         return $this->page([
@@ -56,6 +62,16 @@ final class SearchController extends BaseController
 
         if (mb_strlen($query, 'UTF-8') < 2) {
             echo json_encode(['results' => []]);
+            return;
+        }
+
+        // Type-ahead fires several times per search, so the ceiling is higher
+        // than the search page's — but it is still a ceiling.
+        if (!(new RateLimiter())->hit('suggest:' . Request::ip(), 120, 60)) {
+            if (!headers_sent()) {
+                http_response_code(429);
+            }
+            echo json_encode(['results' => [], 'error' => 'rate_limited']);
             return;
         }
 

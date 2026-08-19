@@ -24,7 +24,7 @@ Development follows the phase plan in the project brief.
 | 4 | Home / state / district / mandi / commodity pages, search | **done** |
 | 5 | Sitemaps, robots.txt, schema.org structured data, admin SEO controls | **done** |
 | 6 | Price history, trend chart, search, filters | **done** |
-| 7 | Caching, performance tuning, security audit, deployment | not started |
+| 7 | Caching, performance tuning, security audit, backups, deployment | **done** |
 
 ### ⚠️ The live API request has not been made yet
 
@@ -115,6 +115,12 @@ per-run rejected records, API health monitor, the API test page, and SEO
 controls (site identity, title templates, verification and analytics IDs,
 AdSense client, per-page overrides, sitemap cache).
 
+**Performance** (Phase 7): a full-page cache (production only, flushed
+automatically whenever an import writes data), `ETag`/`Last-Modified` so repeat
+visits get a 304, asset URLs stamped with the file's mtime and served
+`immutable` for a year, and gzip. A page is about 20 KB of HTML (≈3 KB gzipped)
+plus 12 KB CSS and 2 KB JS — no framework, no web fonts, no chart library.
+
 ## Requirements
 
 * PHP **8.2+** with `pdo_mysql`, `curl`, `mbstring`, `json`, `openssl`
@@ -196,6 +202,8 @@ Pinning turns a silent upstream rename into a loud error instead of a guess.
 
 ## Deploying on Hostinger
 
+Full checklist: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md). In short:
+
 1. **Upload** the project *outside* `public_html`, e.g. to `/home/uXXXX/mandiupdate`.
 2. **Point the domain's document root at `public/`**
    (hPanel → Websites → Manage → Advanced → *Change website root* → `mandiupdate/public`).
@@ -254,16 +262,22 @@ run that is not yet due (`--force` overrides it).
 
 ## Backups
 
-Manual dump (Hostinger SSH):
+From the admin panel: **System → Backup Database**. From the shell or cron:
 
 ```bash
-mkdir -p storage/backups
-mysqldump --single-transaction --quick --default-character-set=utf8mb4 \
-  -u "$DB_USERNAME" -p "$DB_DATABASE" | gzip > storage/backups/mandiupdate-$(date +%F).sql.gz
+php bin/backup_database.php              # keeps the newest 7
+php bin/backup_database.php --keep=14
+php bin/backup_database.php --list
 ```
 
-`storage/backups/` is git-ignored and sits above the document root, so dumps are
-never downloadable over HTTP. Keep off-site copies as well.
+Backups are gzipped SQL in `storage/backups/` — above the document root,
+git-ignored, and given a deny-all `.htaccess` of their own. On hosts where
+`exec()` is disabled (most shared plans) the dump is produced in PHP over PDO,
+streaming each table with keyset pagination so a large `mandi_prices` cannot
+exhaust the memory limit; where `mysqldump` is available it is used instead.
+
+Keep off-site copies as well — a dump that only exists on the server it came
+from is not a backup.
 
 Hostinger also provides automatic backups: hPanel → Files → Backups → *Database
 backups*. Enable them and check the retention period; on shared plans it is
@@ -295,6 +309,28 @@ gunzip < storage/backups/mandiupdate-2026-08-19.sql.gz | mysql -u USER -p DATABA
   Content-Security-Policy and `X-Robots-Tag: noindex`.
 * `.env` is git-ignored and denied by both `.htaccess` files.
 
+* A Content-Security-Policy built from what is actually configured: with no
+  analytics or ad IDs set it is strict — `'self'` plus a per-request nonce for
+  the JSON-LD and analytics blocks — and each configured provider adds only its
+  own hosts. AdSense is the one case that forces `'unsafe-inline'`, because its
+  tag injects inline script it does not nonce.
+* Public search and type-ahead are rate-limited per IP; the cron endpoint is
+  rate-limited *before* its secret is compared, so it cannot be used to probe
+  tokens.
+* Third-party IDs entered in the admin panel are pattern-checked before they
+  reach a `<script>` tag.
+
+Audit a deployment with:
+
+```bash
+php bin/security_check.php
+```
+
+It checks debug flags, secret strength, `.env` permissions, writable storage,
+whether application directories sit under the document root, schema state and
+whether an admin account exists. Exit code `0` clear, `1` warnings, `2` failures
+to fix before going public.
+
 Report a security problem privately rather than in a public issue.
 
 ---
@@ -316,17 +352,19 @@ app/
                        normalisation, API test service + report writers
   Services/Seo/        SEO settings, schema.org builder, sitemap generator
   Services/Chart/      server-rendered SVG price chart
+  Services/Maintenance/ database backup (mysqldump or PDO fallback)
   Services/Import/     importer, duplicate-safe persister (dry-run capable), run lock
   Helpers/             Str, Format, template functions
   Views/               admin/ and public/ templates
 config/              app.php, database.php, api.php
 database/migrations/ MySQL schema, applied in filename order
-bin/                 migrate.php, create_admin.php, api_test.php
+bin/                 migrate.php, create_admin.php, api_test.php,
+                     backup_database.php, security_check.php
 app/Controllers/     public page controllers (home, state, district, mandi, …)
 cron/                import_mandi_prices.php — the scheduled importer
 storage/             logs/, cache/, api-tests/, backups/  (git-ignored)
 tests/run_tests.php  offline suite — no network, no MySQL
-docs/                phase reports
+docs/                phase reports, DEPLOYMENT.md
 ```
 
 ## Tests
@@ -335,13 +373,14 @@ docs/                phase reports
 php tests/run_tests.php
 ```
 
-113 assertions covering normalisation, field discovery, response parsing, retry
+130 assertions covering normalisation, field discovery, response parsing, retry
 and pagination behaviour, secret redaction, the duplicate rules, full importer
 round trips, URL building, trend arithmetic, structured data, SEO settings and
 overrides, sitemap and robots generation, the SVG chart, listing filters, and
-every public route — including that markup from the feed can never render, that
-an invalid URL segment never reaches a query, that an empty database still
-renders, and that a broken one shows a service page instead of a stack trace.
+page and query caching, rate limiting, database backups, and every public route
+— including that markup from the feed can never render, that an invalid URL
+segment never reaches a query, that an empty database still renders, and that a
+broken one shows a service page instead of a stack trace.
 
 HTTP is replayed through a fake transport and persistence runs on in-memory
 SQLite, so the suite needs neither network access nor a database.

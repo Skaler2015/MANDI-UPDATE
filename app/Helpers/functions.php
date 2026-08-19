@@ -15,6 +15,23 @@ if (!function_exists('e')) {
     }
 }
 
+if (!function_exists('asset')) {
+    /**
+     * Versioned asset URL: /assets/css/app.css?v=<mtime>.
+     *
+     * The query string changes whenever the file does, which is what makes a
+     * one-year Cache-Control safe — a deploy invalidates it automatically.
+     */
+    function asset(string $path): string
+    {
+        $path = '/' . ltrim($path, '/');
+        $file = (string) \MandiUpdate\Core\Config::get('app.paths.public') . $path;
+        $version = is_file($file) ? (int) filemtime($file) : 0;
+
+        return $version > 0 ? $path . '?v=' . $version : $path;
+    }
+}
+
 if (!function_exists('rupees')) {
     function rupees(float|int|string|null $value): string
     {

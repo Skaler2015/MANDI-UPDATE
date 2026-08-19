@@ -84,7 +84,7 @@ abstract class BaseController
                 'footer_note'    => $this->seo->footerNote(),
                 'social_image'   => $this->socialImage($override),
                 'analytics_id'   => $this->seo->analyticsId(),
-                'search_console' => $this->seo->searchConsoleVerification(),
+                'search_console' => $this->seo->searchConsoleToken(),
                 'clarity_id'     => $this->seo->clarityId(),
                 'adsense_client' => $this->seo->adsenseClient(),
                 'query'          => Request::get('q', ''),

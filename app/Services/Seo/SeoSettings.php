@@ -71,9 +71,19 @@ final class SeoSettings
         return $this->settings->get('seo_social_image', '');
     }
 
+    /**
+     * Third-party IDs are pattern-checked before they reach the page.
+     *
+     * They come from an authenticated administrator, so this is defence in
+     * depth rather than a trust boundary — but a typo that would otherwise
+     * inject stray characters into a <script> tag is caught here instead.
+     */
     public function analyticsId(): string
     {
-        return $this->settings->get('analytics_id', (string) Config::get('app.analytics.google_analytics_id', ''));
+        return $this->validId(
+            $this->settings->get('analytics_id', (string) Config::get('app.analytics.google_analytics_id', '')),
+            '/^(G|UA|GT|AW)-[A-Za-z0-9\-]{4,24}$/'
+        );
     }
 
     public function searchConsoleVerification(): string
@@ -83,12 +93,30 @@ final class SeoSettings
 
     public function clarityId(): string
     {
-        return $this->settings->get('clarity_id', (string) Config::get('app.analytics.clarity_id', ''));
+        return $this->validId(
+            $this->settings->get('clarity_id', (string) Config::get('app.analytics.clarity_id', '')),
+            '/^[a-z0-9]{4,24}$/i'
+        );
     }
 
     public function adsenseClient(): string
     {
-        return $this->settings->get('adsense_client', (string) Config::get('app.analytics.adsense_client_id', ''));
+        return $this->validId(
+            $this->settings->get('adsense_client', (string) Config::get('app.analytics.adsense_client_id', '')),
+            '/^ca-pub-[0-9]{10,20}$/'
+        );
+    }
+
+    public function searchConsoleToken(): string
+    {
+        return $this->validId($this->searchConsoleVerification(), '/^[A-Za-z0-9_\-]{20,120}$/');
+    }
+
+    private function validId(string $value, string $pattern): string
+    {
+        $value = trim($value);
+
+        return $value !== '' && preg_match($pattern, $value) === 1 ? $value : '';
     }
 
     /**

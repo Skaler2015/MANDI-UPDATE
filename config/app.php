@@ -42,6 +42,14 @@ return [
         'login_lockout_minutes' => Env::int('ADMIN_LOGIN_LOCKOUT_MINUTES', 15),
     ],
 
+    'cache' => [
+        // Full-page cache TTL in seconds. 0 disables it entirely.
+        'page_ttl' => Env::int('PAGE_CACHE_TTL', 300),
+        // Page caching runs in production only unless this is turned on, so a
+        // developer never chases a stale page.
+        'force'    => Env::bool('PAGE_CACHE_FORCE', false),
+    ],
+
     'pagination' => [
         'default'  => 50,
         'options'  => [20, 50, 100],

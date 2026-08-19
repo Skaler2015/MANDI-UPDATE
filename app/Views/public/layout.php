@@ -43,7 +43,7 @@ $robots = $robots ?? 'index, follow';
 <meta name="google-site-verification" content="<?= e((string) $site['search_console']) ?>">
 <?php endif; ?>
 
-<link rel="stylesheet" href="/assets/css/app.css">
+<link rel="stylesheet" href="<?= e(asset('/assets/css/app.css')) ?>">
 
 <?= $schema ?? '' ?>
 
@@ -134,10 +134,10 @@ $robots = $robots ?? 'index, follow';
   </div>
 </footer>
 
-<script src="/assets/js/app.js" defer></script>
+<script src="<?= e(asset('/assets/js/app.js')) ?>" defer></script>
 <?php if (!empty($site['clarity_id'])): ?>
 <!-- Microsoft Clarity loads only when an id is configured -->
-<script>
+<script <?= \MandiUpdate\Core\Security::nonceAttribute() ?>>
 (function(c,l,a,r,i,t,y){c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
 t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;
 y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);})(window,document,"clarity","script","<?= e((string) $site['clarity_id']) ?>");
@@ -145,8 +145,8 @@ y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);})(window,document
 <?php endif; ?>
 <?php if (!empty($site['analytics_id'])): ?>
 <!-- Analytics loads only when GOOGLE_ANALYTICS_ID is configured in .env -->
-<script async src="https://www.googletagmanager.com/gtag/js?id=<?= e((string) $site['analytics_id']) ?>"></script>
-<script>
+<script async <?= \MandiUpdate\Core\Security::nonceAttribute() ?> src="https://www.googletagmanager.com/gtag/js?id=<?= e((string) $site['analytics_id']) ?>"></script>
+<script <?= \MandiUpdate\Core\Security::nonceAttribute() ?>>
 window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}
 gtag('js',new Date());gtag('config','<?= e((string) $site['analytics_id']) ?>');
 </script>

@@ -42,7 +42,11 @@ use MandiUpdate\Services\DataGov\DataGovApiClient;
 use MandiUpdate\Services\DataGov\FieldMap;
 use MandiUpdate\Services\DataGov\RecordNormalizer;
 use MandiUpdate\Services\Import\PersistOutcome;
+use MandiUpdate\Core\Cache;
+use MandiUpdate\Core\PageCache;
+use MandiUpdate\Core\RateLimiter;
 use MandiUpdate\Core\Router;
+use MandiUpdate\Services\Maintenance\DatabaseBackup;
 use MandiUpdate\Models\SeoPageRepository;
 use MandiUpdate\Models\SiteSettingsRepository;
 use MandiUpdate\Services\Chart\SvgLineChart;
@@ -943,13 +947,21 @@ test('a state page carries its Dataset and BreadcrumbList', function () use ($ge
     $html = $get($seoDb, '/test-state/');
     assertTrue(str_contains($html, 'application/ld+json'), 'missing JSON-LD');
 
-    preg_match('#<script type="application/ld\+json">(.*?)</script>#s', $html, $m);
+    preg_match('#<script type="application/ld\+json"[^>]*>(.*?)</script>#s', $html, $m);
     $data = json_decode($m[1] ?? '', true);
     assertTrue(is_array($data), 'JSON-LD must parse: ' . substr($m[1] ?? '', 0, 200));
 
     $types = array_column($data['@graph'], '@type');
     assertTrue(in_array('Dataset', $types, true), 'expected a Dataset');
     assertTrue(in_array('BreadcrumbList', $types, true), 'expected breadcrumbs');
+});
+test('inline scripts carry a per-request nonce', function () use ($get, $seoDb): void {
+    $html = $get($seoDb, '/test-state/');
+
+    assertTrue(
+        preg_match('#<script type="application/ld\+json" nonce="[A-Za-z0-9+/=]{16,}">#', $html) === 1,
+        'the JSON-LD block should be nonced so the CSP need not allow all inline script'
+    );
 });
 test('an seo_pages override replaces the generated metadata', function () use ($get, $seoDb): void {
     (new SeoPageRepository($seoDb))->save('/test-state/', [
@@ -1089,6 +1101,265 @@ test('the filter form offers only states and crops that have data', function () 
     $html = $get($seoDb, '/mandi-bhav/');
     assertTrue(str_contains($html, '<option value="test-state"'), 'state option missing');
     assertTrue(!str_contains($html, '<option value="test-empty"'), 'a state with no data must not be offered');
+});
+
+echo "\nCaching\n";
+test('values round-trip through the cache', function (): void {
+    $cache = new Cache('tests');
+    $cache->flush();
+
+    $cache->put('k', ['a' => 1], 60);
+    assertSame(['a' => 1], $cache->get('k'));
+    assertTrue($cache->has('k'));
+
+    $cache->forget('k');
+    assertSame(null, $cache->get('k'));
+});
+test('an expired entry is not served', function (): void {
+    $cache = new Cache('tests');
+    $cache->put('short', 'value', -1); // already past its expiry
+    assertSame(null, $cache->get('short'), 'an expired entry must be treated as a miss');
+});
+test('remember runs the callback once', function (): void {
+    $cache = new Cache('tests');
+    $cache->flush();
+    $calls = 0;
+
+    $callback = function () use (&$calls): string {
+        $calls++;
+        return 'computed';
+    };
+
+    assertSame('computed', $cache->remember('memo', 60, $callback));
+    assertSame('computed', $cache->remember('memo', 60, $callback));
+    assertSame(1, $calls, 'the second call must come from the cache');
+});
+test('a null result is not cached', function (): void {
+    $cache = new Cache('tests');
+    $cache->flush();
+    $calls = 0;
+
+    $callback = function () use (&$calls) {
+        $calls++;
+        return null;
+    };
+
+    $cache->remember('nothing', 60, $callback);
+    $cache->remember('nothing', 60, $callback);
+    assertSame(2, $calls, 'a failed computation must not be stored as an answer');
+});
+
+echo "\nPage cache rules\n";
+test('page caching stays off outside production', function (): void {
+    $env = Config::get('app.env');
+    $ttl = Config::get('app.cache.page_ttl');
+    $force = Config::get('app.cache.force');
+
+    Config::set('app.env', 'local');
+    Config::set('app.cache.force', false);
+    Config::set('app.cache.page_ttl', 300);
+    assertTrue(!(new PageCache())->enabled(), 'local must render fresh');
+
+    Config::set('app.env', 'production');
+    assertTrue((new PageCache())->enabled(), 'production should cache');
+
+    Config::set('app.cache.page_ttl', 0);
+    assertTrue(!(new PageCache())->enabled(), 'a zero TTL disables caching entirely');
+
+    Config::set('app.env', $env);
+    Config::set('app.cache.page_ttl', $ttl);
+    Config::set('app.cache.force', $force);
+});
+test('only public GETs with known parameters are cacheable', function (): void {
+    $ttl = Config::get('app.cache.page_ttl');
+    $force = Config::get('app.cache.force');
+    Config::set('app.cache.page_ttl', 300);
+    Config::set('app.cache.force', true);
+
+    $cache = new PageCache();
+    assertTrue($cache->isCacheable('GET', '/rajasthan/', []), 'a plain page should cache');
+    assertTrue($cache->isCacheable('GET', '/mandi-bhav/', ['page' => '2', 'per' => '50']), 'known params should cache');
+    assertTrue(!$cache->isCacheable('POST', '/rajasthan/', []), 'POST must never cache');
+    assertTrue(!$cache->isCacheable('GET', '/admin/', []), 'admin must never cache');
+    assertTrue(!$cache->isCacheable('GET', '/api/suggest', ['q' => 'x']), 'internal endpoints must never cache');
+    assertTrue(!$cache->isCacheable('GET', '/mandi-bhav/', ['utm_source' => 'x']), 'unknown params must not create variants');
+
+    Config::set('app.cache.page_ttl', $ttl);
+    Config::set('app.cache.force', $force);
+});
+test('the cache key ignores parameter order', function (): void {
+    $cache = new PageCache();
+    assertSame(
+        $cache->key('/mandi-bhav/', ['per' => '50', 'page' => '2']),
+        $cache->key('/mandi-bhav/', ['page' => '2', 'per' => '50'])
+    );
+});
+test('a cached page is served without touching the database', function () use ($get, $seedSite): void {
+    $ttl = Config::get('app.cache.page_ttl');
+    $force = Config::get('app.cache.force');
+    Config::set('app.cache.page_ttl', 300);
+    Config::set('app.cache.force', true);
+    (new PageCache())->flush();
+
+    $db = $seedSite();
+    $first = $get($db, '/test-state/');
+    assertTrue(str_contains($first, 'Test-State मंडी भाव आज'), 'first render should hit the database');
+
+    // Swap in an empty database: a second identical response can only have come
+    // from the cache.
+    Database::setTestConnection(makeSqliteSchema());
+    $second = $get(Database::instance(), '/test-state/');
+    assertSame($first, $second, 'the second request should be served from the cache');
+
+    // After a flush the empty database is visible again.
+    Cache::flushAll();
+    $third = $get(Database::instance(), '/test-state/');
+    assertTrue(!str_contains($third, 'Test-State मंडी भाव आज'), 'a flushed cache must re-render');
+
+    Config::set('app.cache.page_ttl', $ttl);
+    Config::set('app.cache.force', $force);
+});
+test('a cached page keeps the nonce its HTML was rendered with', function () use ($get, $seedSite): void {
+    $ttl = Config::get('app.cache.page_ttl');
+    $force = Config::get('app.cache.force');
+    Config::set('app.cache.page_ttl', 300);
+    Config::set('app.cache.force', true);
+    Cache::flushAll();
+
+    $db = $seedSite();
+    $first = $get($db, '/test-state/');
+    preg_match('/nonce="([^"]+)"/', $first, $m);
+    $renderedNonce = $m[1] ?? '';
+    assertTrue($renderedNonce !== '', 'the fresh render should carry a nonce');
+
+    $cached = (new PageCache())->get((new PageCache())->key('/test-state/', []));
+    assertTrue($cached !== null, 'the page should be cached');
+    assertSame(
+        $renderedNonce,
+        $cached['nonce'],
+        'the cached entry must remember its nonce, or the CSP will block the page\'s own JSON-LD'
+    );
+
+    Config::set('app.cache.page_ttl', $ttl);
+    Config::set('app.cache.force', $force);
+});
+test('an import flushes cached pages, not just sitemaps', function () use ($get, $seedSite, $feedPage, $importSettings): void {
+    $ttl = Config::get('app.cache.page_ttl');
+    $force = Config::get('app.cache.force');
+    Config::set('app.cache.page_ttl', 300);
+    Config::set('app.cache.force', true);
+    Cache::flushAll();
+
+    $db = $seedSite();
+    $get($db, '/test-state/');
+    assertTrue(Cache::stats()['entries'] > 0, 'the page should have been cached');
+
+    ImportFactory::make($db, new DataGovApiClient($importSettings, new ArrayHttpClient([new HttpResponse(200, $feedPage(1, '9999'), 5.0)])))
+        ->run(new ImportOptions([], null, 'test'));
+
+    assertSame(0, Cache::stats()['entries'], 'new prices must invalidate cached pages');
+
+    Config::set('app.cache.page_ttl', $ttl);
+    Config::set('app.cache.force', $force);
+});
+
+echo "\nRate limiting\n";
+test('the limiter blocks past its ceiling and recovers on clear', function (): void {
+    $limiter = new RateLimiter();
+    $key = 'test:' . uniqid('', true);
+
+    for ($i = 0; $i < 3; $i++) {
+        assertTrue($limiter->hit($key, 3, 60), "hit {$i} should be allowed");
+    }
+
+    assertTrue(!$limiter->hit($key, 3, 60), 'the fourth hit exceeds the ceiling');
+    assertTrue($limiter->tooManyAttempts($key, 3, 60));
+
+    $limiter->clear($key);
+    assertTrue($limiter->hit($key, 3, 60), 'clearing resets the window');
+});
+test('the suggest endpoint refuses to be hammered', function () use ($get, $seedSite): void {
+    $db = $seedSite();
+    $limiter = new RateLimiter();
+    $key = 'suggest:0.0.0.0'; // Request::ip() falls back to this off-request
+
+    $limiter->clear($key);
+    for ($i = 0; $i < 120; $i++) {
+        $limiter->hit($key, 120, 60);
+    }
+
+    $data = json_decode($get($db, '/api/suggest', ['q' => 'test-sik']), true);
+    assertSame('rate_limited', $data['error'] ?? null, 'expected the request to be throttled');
+    assertSame([], $data['results']);
+
+    $limiter->clear($key);
+    $ok = json_decode($get($db, '/api/suggest', ['q' => 'test-sik']), true);
+    assertTrue($ok['results'] !== [], 'suggestions resume once the window clears');
+});
+
+echo "\nDatabase backup\n";
+test('a backup contains the schema and the rows', function () use ($seedSite): void {
+    $db = $seedSite();
+    $dir = sys_get_temp_dir() . '/mandiupdate-backup-test-' . getmypid();
+    array_map('unlink', glob($dir . '/*') ?: []);
+
+    $result = (new DatabaseBackup($db, $dir, 5))->run();
+
+    assertTrue($result->ok, (string) $result->error);
+    assertTrue($result->bytes > 0, 'the dump should not be empty');
+    assertTrue($result->rows > 0, 'rows should have been written');
+
+    $sql = (string) gzdecode((string) file_get_contents((string) $result->path));
+    assertTrue(str_contains($sql, 'CREATE TABLE'), 'schema missing from the dump');
+    assertTrue(str_contains($sql, 'INSERT INTO'), 'data missing from the dump');
+    assertTrue(str_contains($sql, 'mandi_prices'), 'the price table must be included');
+});
+test('values containing quotes are escaped in the dump', function () use ($seedSite): void {
+    $db = $seedSite();
+    $db->run("UPDATE markets SET name = :name WHERE id = 1", ['name' => "Test O'Mandi"]);
+
+    $dir = sys_get_temp_dir() . '/mandiupdate-backup-quote-' . getmypid();
+    array_map('unlink', glob($dir . '/*') ?: []);
+    $result = (new DatabaseBackup($db, $dir, 5))->run();
+
+    $sql = (string) gzdecode((string) file_get_contents((string) $result->path));
+    assertTrue(
+        str_contains($sql, "Test O''Mandi") || str_contains($sql, "Test O\\'Mandi"),
+        'an apostrophe must be escaped, not break the statement'
+    );
+});
+test('retention keeps only the newest backups', function () use ($seedSite): void {
+    $db = $seedSite();
+    $dir = sys_get_temp_dir() . '/mandiupdate-backup-prune-' . getmypid();
+    array_map('unlink', glob($dir . '/*') ?: []);
+
+    $backup = new DatabaseBackup($db, $dir, 2);
+
+    // Distinct timestamps come from the filename, which has second resolution.
+    for ($i = 0; $i < 3; $i++) {
+        $backup->run();
+        if ($i < 2) {
+            sleep(1);
+        }
+    }
+
+    assertSame(2, count($backup->list()), 'only the two newest backups should remain');
+});
+test('the backup directory denies web access', function () use ($seedSite): void {
+    $db = $seedSite();
+    $dir = sys_get_temp_dir() . '/mandiupdate-backup-guard-' . getmypid();
+    array_map('unlink', glob($dir . '/{,.}*', GLOB_BRACE) ?: []);
+
+    (new DatabaseBackup($db, $dir, 2))->run();
+
+    assertTrue(is_file($dir . '/.htaccess'), 'a deny-all .htaccess must sit beside the dumps');
+});
+test('deleting a backup rejects anything but a real backup filename', function () use ($seedSite): void {
+    $backup = new DatabaseBackup($seedSite(), sys_get_temp_dir() . '/mandiupdate-backup-test-' . getmypid(), 5);
+
+    foreach (['../../etc/passwd', 'other.sql.gz', '..', 'mandiupdate-2026.sql.gz'] as $name) {
+        assertTrue(!$backup->delete($name), "must refuse: {$name}");
+    }
 });
 
 echo "\n" . str_repeat('-', 50) . "\n";

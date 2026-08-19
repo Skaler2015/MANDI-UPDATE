@@ -27,6 +27,13 @@ use Throwable;
  */
 final class Router
 {
+    /** http_response_code() returns false in CLI; treat that as a 200. */
+    private function responseCode(): int
+    {
+        $code = http_response_code();
+        return is_int($code) ? $code : 200;
+    }
+
     private const STATIC_ROUTES = [
         ''             => 'home',
         'mandi-bhav'   => 'prices',
@@ -43,8 +50,53 @@ final class Router
     {
         $segments = array_values(array_filter(explode('/', trim($path, '/')), static fn (string $s): bool => $s !== ''));
 
+        $cache = new PageCache();
+        $cacheable = $cache->isCacheable(Request::method(), $path, $_GET);
+        $key = $cacheable ? $cache->key($path, $_GET) : '';
+
+        if ($cacheable) {
+            $hit = $cache->get($key);
+
+            if ($hit !== null) {
+                // The cached HTML carries the nonce it was rendered with, so
+                // the policy must name that same value.
+                if (($hit['nonce'] ?? '') !== '') {
+                    Security::setNonce((string) $hit['nonce']);
+                }
+
+                ContentSecurityPolicy::send($this->db);
+
+                if (!headers_sent()) {
+                    header('X-Cache: HIT');
+                }
+
+                // A conditional request gets a 304 and no body at all.
+                if ($cache->sendHeaders($hit['html'], $hit['created_at'])) {
+                    return;
+                }
+
+                echo $hit['html'];
+                return;
+            }
+        }
+
+        // Fixes the nonce for this response before anything renders with it.
+        ContentSecurityPolicy::send($this->db);
+
         try {
-            echo $this->route($segments, $path);
+            $html = $this->route($segments, $path);
+
+            // Only a complete, successful HTML response is worth storing.
+            if ($cacheable && $html !== '' && $this->responseCode() === 200) {
+                $cache->put($key, $html);
+
+                if (!headers_sent()) {
+                    header('X-Cache: MISS');
+                }
+                $cache->sendHeaders($html, time());
+            }
+
+            echo $html;
         } catch (Throwable $e) {
             // A page must never die on a database or query error (brief §41).
             Logger::error('web', 'Request failed: ' . $e->getMessage(), ['path' => $path]);

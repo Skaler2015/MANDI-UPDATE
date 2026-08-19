@@ -3,6 +3,7 @@
  * @var string $query
  * @var list<array<string,mixed>> $results
  * @var list<array<string,mixed>> $states
+ * @var bool $throttled
  */
 
 use MandiUpdate\Helpers\Url;
@@ -25,7 +26,9 @@ $urlFor = static function (array $row): string {
 ?>
 <h1><?= $query === '' ? 'खोजें' : 'खोज परिणाम: ' . e($query) ?></h1>
 
-<?php if ($query === ''): ?>
+<?php if (!empty($throttled)): ?>
+  <p class="empty">बहुत अधिक खोज अनुरोध। कृपया एक मिनट बाद पुनः प्रयास करें।</p>
+<?php elseif ($query === ''): ?>
   <p class="muted">ऊपर सर्च बॉक्स में मंडी, जिला, राज्य या फसल का नाम लिखें — जैसे “Sikar”, “Mustard”।</p>
 <?php elseif ($results === []): ?>
   <p class="empty">

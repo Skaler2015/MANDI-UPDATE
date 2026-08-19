@@ -12,6 +12,7 @@ $nav = [
     'api-health' => 'API हेल्थ',
     'api-test'   => 'API टेस्ट',
     'seo'        => 'SEO',
+    'system'     => 'सिस्टम',
 ];
 ?><!DOCTYPE html>
 <html lang="hi">
@@ -20,7 +21,7 @@ $nav = [
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title><?= e($title) ?> — MandiUpdate Admin</title>
-<link rel="stylesheet" href="/assets/css/admin.css">
+<link rel="stylesheet" href="<?= e(asset('/assets/css/admin.css')) ?>">
 </head>
 <body>
 <header class="topbar">

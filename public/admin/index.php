@@ -17,6 +17,8 @@ use MandiUpdate\Core\Config;
 use MandiUpdate\Core\Csrf;
 use MandiUpdate\Core\Database;
 use MandiUpdate\Core\RateLimiter;
+use MandiUpdate\Core\Cache;
+use MandiUpdate\Core\PageCache;
 use MandiUpdate\Core\Redactor;
 use MandiUpdate\Core\Request;
 use MandiUpdate\Core\Session;
@@ -34,6 +36,7 @@ use MandiUpdate\Services\DataGov\DataGovApiClient;
 use MandiUpdate\Services\DataGov\FieldMap;
 use MandiUpdate\Services\Seo\SeoSettings;
 use MandiUpdate\Services\Seo\SitemapGenerator;
+use MandiUpdate\Services\Maintenance\DatabaseBackup;
 use MandiUpdate\Helpers\Url;
 use MandiUpdate\Services\Import\ImportFactory;
 use MandiUpdate\Services\Import\ImportLock;
@@ -43,14 +46,19 @@ header('X-Frame-Options: DENY');
 header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: same-origin');
 header('X-Robots-Tag: noindex, nofollow');
-header("Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'");
+header("Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'");
+header('Permissions-Policy: geolocation=(), microphone=(), camera=()');
+
+if (Request::isHttps()) {
+    header('Strict-Transport-Security: max-age=15552000; includeSubDomains');
+}
 
 Session::start();
 
 $view = new View((string) Config::get('app.paths.views'));
 $page = Request::enum(
     'page',
-    ['login', 'logout', 'dashboard', 'api-test', 'imports', 'import-detail', 'api-health', 'seo'],
+    ['login', 'logout', 'dashboard', 'api-test', 'imports', 'import-detail', 'api-health', 'seo', 'system'],
     'dashboard'
 );
 
@@ -143,6 +151,15 @@ switch ($page) {
             'activePage'  => 'seo',
             'currentUser' => $currentUser,
             'content'     => renderSeo($view, $db),
+        ]);
+        break;
+
+    case 'system':
+        echo $view->render('admin.layout', [
+            'title'       => 'सिस्टम',
+            'activePage'  => 'system',
+            'currentUser' => $currentUser,
+            'content'     => renderSystem($view, $db),
         ]);
         break;
 
@@ -416,6 +433,58 @@ function renderApiHealth(View $view, Database $db): string
                 : null,
         ],
         'checks' => $health->recent(25),
+    ]);
+}
+
+function renderSystem(View $view, Database $db): string
+{
+    $backup = new DatabaseBackup($db);
+    $message = null;
+    $messageIsError = false;
+
+    if (Request::isPost()) {
+        Csrf::requireValidToken();
+
+        switch (Request::post('action')) {
+            case 'flush-cache':
+                Cache::flushAll();
+                $message = 'कैश साफ़ कर दिया गया।';
+                break;
+
+            case 'backup':
+                // A dump of a large table can outlast the default time limit.
+                set_time_limit(0);
+                $result = $backup->run();
+                $message = $result->line();
+                $messageIsError = !$result->ok;
+                break;
+
+            case 'delete-backup':
+                $name = (string) Request::post('name', '');
+                $message = $backup->delete($name)
+                    ? 'बैकअप हटा दिया गया: ' . $name
+                    : 'बैकअप नहीं मिला या नाम अमान्य था।';
+                $messageIsError = !str_starts_with($message, 'बैकअप हटा');
+                break;
+        }
+    }
+
+    $pageCache = new PageCache();
+
+    return $view->render('admin.system', [
+        'cache'          => Cache::stats(),
+        'backups'        => $backup->list(),
+        'message'        => $message,
+        'messageIsError' => $messageIsError,
+        'env'            => [
+            'app_env'            => (string) Config::get('app.env'),
+            'debug'              => (bool) Config::get('app.debug', false),
+            'https'              => Request::isHttps(),
+            'php_version'        => PHP_VERSION,
+            'page_cache_enabled' => $pageCache->enabled(),
+            'page_cache_ttl'     => $pageCache->ttl(),
+            'backup_keep'        => 7,
+        ],
     ]);
 }
 

@@ -122,9 +122,9 @@ final class ImportService
             Logger::error('import', 'Could not close import log ' . $logId . ': ' . $e->getMessage());
         }
 
-        // New prices mean the sitemaps' lastmod values are stale.
+        // New prices make every cached page and sitemap stale.
         if ($stats['inserted'] > 0 || $stats['updated'] > 0) {
-            \MandiUpdate\Services\Seo\SitemapGenerator::clearCache();
+            \MandiUpdate\Core\Cache::flushAll();
         }
 
         $summary = new ImportSummary(
