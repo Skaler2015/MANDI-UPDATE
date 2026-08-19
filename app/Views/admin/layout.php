@@ -7,8 +7,10 @@
  */
 $activePage = $activePage ?? '';
 $nav = [
-    'dashboard' => 'डैशबोर्ड',
-    'api-test'  => 'API टेस्ट',
+    'dashboard'  => 'डैशबोर्ड',
+    'imports'    => 'इम्पोर्ट लॉग',
+    'api-health' => 'API हेल्थ',
+    'api-test'   => 'API टेस्ट',
 ];
 ?><!DOCTYPE html>
 <html lang="hi">

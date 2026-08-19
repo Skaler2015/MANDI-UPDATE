@@ -12,6 +12,7 @@
 
 <div class="stat-grid">
   <div class="stat"><span class="stat-label">आज के रिकॉर्ड</span><span class="stat-value"><?= e(number_format((int) $stats['today_records'])) ?></span></div>
+  <div class="stat"><span class="stat-label">आज इम्पोर्ट</span><span class="stat-value"><?= e(number_format((int) $stats['imported_today'])) ?></span></div>
   <div class="stat"><span class="stat-label">कुल रिकॉर्ड</span><span class="stat-value"><?= e(number_format((int) $stats['total_records'])) ?></span></div>
   <div class="stat"><span class="stat-label">मंडियां</span><span class="stat-value"><?= e(number_format((int) $stats['markets'])) ?></span></div>
   <div class="stat"><span class="stat-label">फसलें</span><span class="stat-value"><?= e(number_format((int) $stats['commodities'])) ?></span></div>
@@ -44,6 +45,13 @@
     <tr>
       <th>अंतिम सफल API कॉल</th>
       <td><?= e((string) ($stats['last_api_success'] ?? '—')) ?></td>
+    </tr>
+    <tr>
+      <th>पिछला इम्पोर्ट</th>
+      <td><?= $stats['last_import_status'] === null ? '—' : '<span class="pill ' .
+            ($stats['last_import_status'] === 'success' ? 'pill-ok' : ($stats['last_import_status'] === 'failed' ? 'pill-bad' : 'pill-warn')) .
+            '">' . e(strtoupper((string) $stats['last_import_status'])) . '</span>' ?>
+          <a href="/admin/?page=imports">लॉग देखें</a></td>
     </tr>
     <tr>
       <th>अंतिम सफल इम्पोर्ट</th>

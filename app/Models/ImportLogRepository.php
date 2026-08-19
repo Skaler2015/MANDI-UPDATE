@@ -58,6 +58,40 @@ final class ImportLogRepository
     }
 
     /** @return array<string,mixed>|null */
+    public function find(int $id): ?array
+    {
+        return $this->db->selectOne('SELECT * FROM import_logs WHERE id = :id LIMIT 1', ['id' => $id]);
+    }
+
+    /** @return list<array<string,mixed>> */
+    public function errorsFor(int $importLogId, int $limit = 50): array
+    {
+        $limit = max(1, min(200, $limit));
+        return $this->db->select(
+            "SELECT * FROM import_record_errors WHERE import_log_id = :id ORDER BY id ASC LIMIT $limit",
+            ['id' => $importLogId]
+        );
+    }
+
+    public function countErrorsFor(int $importLogId): int
+    {
+        return (int) $this->db->scalar(
+            'SELECT COUNT(*) FROM import_record_errors WHERE import_log_id = :id',
+            ['id' => $importLogId]
+        );
+    }
+
+    /** Rows imported since midnight, for the dashboard. */
+    public function recordsImportedToday(): int
+    {
+        return (int) $this->db->scalar(
+            "SELECT COALESCE(SUM(records_inserted + records_updated), 0)
+               FROM import_logs
+              WHERE DATE(started_at) = CURDATE()"
+        );
+    }
+
+    /** @return array<string,mixed>|null */
     public function lastSuccessful(): ?array
     {
         return $this->db->selectOne(

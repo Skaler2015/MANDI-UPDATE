@@ -31,6 +31,9 @@ use MandiUpdate\Services\DataGov\ApiTestMarkdownWriter;
 use MandiUpdate\Services\DataGov\ApiTestService;
 use MandiUpdate\Services\DataGov\DataGovApiClient;
 use MandiUpdate\Services\DataGov\FieldMap;
+use MandiUpdate\Services\Import\ImportFactory;
+use MandiUpdate\Services\Import\ImportLock;
+use MandiUpdate\Services\Import\ImportOptions;
 
 header('X-Frame-Options: DENY');
 header('X-Content-Type-Options: nosniff');
@@ -41,7 +44,11 @@ header("Content-Security-Policy: default-src 'self'; img-src 'self' data:; style
 Session::start();
 
 $view = new View((string) Config::get('app.paths.views'));
-$page = Request::enum('page', ['login', 'logout', 'dashboard', 'api-test'], 'dashboard');
+$page = Request::enum(
+    'page',
+    ['login', 'logout', 'dashboard', 'api-test', 'imports', 'import-detail', 'api-health'],
+    'dashboard'
+);
 
 $db = Database::instance();
 $dbConnected = $db->isConnected();
@@ -108,6 +115,33 @@ switch ($page) {
         ]);
         break;
 
+    case 'imports':
+        echo $view->render('admin.layout', [
+            'title'       => 'इम्पोर्ट लॉग',
+            'activePage'  => 'imports',
+            'currentUser' => $currentUser,
+            'content'     => renderImports($view, $db),
+        ]);
+        break;
+
+    case 'import-detail':
+        echo $view->render('admin.layout', [
+            'title'       => 'इम्पोर्ट विवरण',
+            'activePage'  => 'imports',
+            'currentUser' => $currentUser,
+            'content'     => renderImportDetail($view, $db),
+        ]);
+        break;
+
+    case 'api-health':
+        echo $view->render('admin.layout', [
+            'title'       => 'API हेल्थ',
+            'activePage'  => 'api-health',
+            'currentUser' => $currentUser,
+            'content'     => renderApiHealth($view, $db),
+        ]);
+        break;
+
     case 'dashboard':
     default:
         echo $view->render('admin.layout', [
@@ -145,6 +179,8 @@ function renderDashboard(View $view, Database $db): string
         'last_import_success' => null,
         'last_import_failed'  => null,
         'latest_price_date'   => null,
+        'imported_today'      => 0,
+        'last_import_status'  => null,
     ];
 
     try {
@@ -170,6 +206,10 @@ function renderDashboard(View $view, Database $db): string
 
         $lastApi = $health->lastSuccess();
         $stats['last_api_success'] = $lastApi['checked_at'] ?? null;
+
+        $stats['imported_today'] = $imports->recordsImportedToday();
+        $last = $imports->last();
+        $stats['last_import_status'] = $last['status'] ?? null;
 
         $failures = $health->consecutiveFailures();
         if ($failures >= 3) {
@@ -264,6 +304,105 @@ function renderApiTest(View $view, Database $db): string
             'field_map_pinned' => $settings->fieldMap !== [],
             'pin_snippet'      => pinSnippet($report?->fieldMap?->mapping ?? []),
         ],
+    ]);
+}
+
+function renderImports(View $view, Database $db): string
+{
+    $service = ImportFactory::make($db);
+    $logs = new ImportLogRepository($db);
+    $justRan = null;
+
+    if (Request::isPost() && Request::post('action') === 'run') {
+        Csrf::requireValidToken();
+
+        $lock = new ImportLock();
+
+        if (!$lock->acquire()) {
+            $justRan = new \MandiUpdate\Services\Import\ImportSummary(
+                0,
+                'skipped',
+                error: 'एक इम्पोर्ट पहले से चल रहा है।'
+            );
+        } else {
+            $force = Request::post('force') === '1';
+            $frequency = (int) Config::get('api.cron.frequency_minutes', 60);
+
+            if (!$force && !$service->isDueToRun($frequency)) {
+                $justRan = new \MandiUpdate\Services\Import\ImportSummary(
+                    0,
+                    'skipped',
+                    error: sprintf('अभी देय नहीं (हर %d मिनट)। "Retry Now" चुनें।', $frequency)
+                );
+            } else {
+                // A browser-triggered import must not be killed halfway by the
+                // default time limit, which would leave the log row "running".
+                set_time_limit(0);
+                ignore_user_abort(true);
+
+                $max = Request::post('max');
+                $justRan = $service->run(new ImportOptions(
+                    [],
+                    is_string($max) && $max !== '' ? max(1, (int) $max) : null,
+                    'manual',
+                    Request::post('dry_run') === '1'
+                ));
+            }
+
+            $lock->release();
+        }
+    }
+
+    $frequency = (int) Config::get('api.cron.frequency_minutes', 60);
+
+    return $view->render('admin.imports', [
+        'logs'     => $logs->recent(25),
+        'justRan'  => $justRan,
+        'schedule' => [
+            'frequency_minutes' => $frequency,
+            'minutes_since'     => $service->minutesSinceLastSuccess(),
+            'due'               => $service->isDueToRun($frequency),
+        ],
+    ]);
+}
+
+function renderImportDetail(View $view, Database $db): string
+{
+    $logs = new ImportLogRepository($db);
+    $log = $logs->find(Request::int('id', 0, 0));
+
+    if ($log === null) {
+        http_response_code(404);
+        return '<div class="card"><h1>इम्पोर्ट नहीं मिला</h1><p><a href="/admin/?page=imports">← सभी इम्पोर्ट</a></p></div>';
+    }
+
+    return $view->render('admin.import-detail', [
+        'log'        => $log,
+        'errors'     => $logs->errorsFor((int) $log['id'], 25),
+        'errorCount' => $logs->countErrorsFor((int) $log['id']),
+    ]);
+}
+
+function renderApiHealth(View $view, Database $db): string
+{
+    $health = new ApiHealthRepository($db);
+    $lastCheck = $health->lastCheck();
+    $lastSuccess = $health->lastSuccess();
+
+    return $view->render('admin.api-health', [
+        'health' => [
+            'connected'            => $lastCheck !== null && (int) $lastCheck['success'] === 1,
+            'consecutive_failures' => $health->consecutiveFailures(),
+            'requests_today'       => $health->countToday(),
+            'successful_today'     => $health->countToday(true),
+            'records_today'        => (new ImportLogRepository($db))->recordsImportedToday(),
+            'last_response_ms'     => $lastCheck['response_ms'] ?? null,
+            'last_success_at'      => $lastSuccess['checked_at'] ?? null,
+            'last_error'           => $lastCheck !== null && (int) $lastCheck['success'] === 0
+                ? ($lastCheck['error_message'] ?? null)
+                : null,
+        ],
+        'checks' => $health->recent(25),
     ]);
 }
 

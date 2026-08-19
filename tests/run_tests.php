@@ -25,6 +25,7 @@ if (PHP_SAPI !== 'cli') {
 }
 
 require __DIR__ . '/../app/bootstrap.php';
+require __DIR__ . '/schema_sqlite.php';
 
 use MandiUpdate\Core\Database;
 use MandiUpdate\Core\Http\ArrayHttpClient;
@@ -40,6 +41,8 @@ use MandiUpdate\Services\DataGov\DataGovApiClient;
 use MandiUpdate\Services\DataGov\FieldMap;
 use MandiUpdate\Services\DataGov\RecordNormalizer;
 use MandiUpdate\Services\Import\PersistOutcome;
+use MandiUpdate\Services\Import\ImportFactory;
+use MandiUpdate\Services\Import\ImportOptions;
 use MandiUpdate\Services\Import\PricePersister;
 
 $passed = 0;
@@ -341,19 +344,7 @@ test('pagination cannot exceed the configured page ceiling', function () use ($s
 });
 
 echo "\nDuplicate handling (SQLite)\n";
-$pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
-// Minimal SQLite mirror of the MySQL schema — test scaffolding only. The
-// authoritative schema is database/migrations/*.sql.
-$pdo->exec('CREATE TABLE states (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, name_key TEXT, slug TEXT)');
-$pdo->exec('CREATE TABLE districts (id INTEGER PRIMARY KEY AUTOINCREMENT, state_id INTEGER, name TEXT, name_key TEXT, slug TEXT)');
-$pdo->exec('CREATE TABLE markets (id INTEGER PRIMARY KEY AUTOINCREMENT, state_id INTEGER, district_id INTEGER, name TEXT, name_key TEXT, slug TEXT)');
-$pdo->exec('CREATE TABLE commodities (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, name_key TEXT, slug TEXT)');
-$pdo->exec('CREATE TABLE mandi_prices (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, price_date TEXT, state_id INTEGER, district_id INTEGER,
-    market_id INTEGER, commodity_id INTEGER, variety TEXT, grade TEXT, min_price REAL, max_price REAL,
-    modal_price REAL, arrival REAL, source TEXT, source_record_id TEXT, record_hash TEXT UNIQUE,
-    is_manually_edited INTEGER DEFAULT 0, imported_at TEXT)');
-
+$pdo = makeSqliteSchema();
 Database::setTestConnection($pdo);
 $db = Database::instance();
 $taxonomy = new TaxonomyRepository($db);
@@ -412,6 +403,203 @@ test('a dry run writes nothing', function () use ($taxonomy, $prices, $normalize
     assertSame(PersistOutcome::INSERT, $outcome->action);
     assertTrue($outcome->newEntities !== [], 'a new market should be reported');
     assertSame($before, (int) $db->scalar('SELECT COUNT(*) FROM mandi_prices'), 'dry run must not write');
+});
+
+echo "\nImporter end-to-end (SQLite + replayed HTTP)\n";
+
+/** Builds a synthetic feed page. SYNTHETIC TEST DATA — not real mandi prices. */
+$feedPage = static function (int $count, string $modal = '5850', bool $withBadRecord = false, ?int $total = null): string {
+    $records = [];
+    for ($i = 0; $i < $count; $i++) {
+        $records[] = [
+            'state' => 'TEST-STATE', 'district' => 'TEST-DISTRICT', 'market' => 'TEST-MANDI',
+            'commodity' => 'TEST-CROP-' . $i, 'variety' => 'Local', 'grade' => 'FAQ',
+            'arrival_date' => '19/08/2026', 'min_price' => '5400', 'max_price' => '6100',
+            'modal_price' => $modal, 'arrivals' => '10',
+        ];
+    }
+    if ($withBadRecord) {
+        $records[] = [
+            'state' => 'TEST-STATE', 'district' => 'TEST-DISTRICT', 'market' => 'TEST-MANDI',
+            'commodity' => 'TEST-CROP-BAD', 'variety' => '', 'grade' => '',
+            'arrival_date' => 'not-a-date', 'min_price' => '', 'max_price' => '', 'modal_price' => '', 'arrivals' => '',
+        ];
+    }
+    // `total` is the size of the whole dataset, not of this page — the importer
+    // uses it to know when to stop paginating.
+    return (string) json_encode([
+        'status'  => 'ok',
+        'total'   => $total ?? count($records),
+        'count'   => count($records),
+        'records' => $records,
+    ]);
+};
+
+$importSettings = new ApiSettings('https://api.example.test/resource', 'rid', 'test-key-1234567890', 'json', 5, 2, 0, 0, 5, 3, 0);
+
+test('a first import inserts every valid record and logs the run', function () use ($importSettings, $feedPage): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $db = Database::instance();
+    $client = new DataGovApiClient($importSettings, new ArrayHttpClient([new HttpResponse(200, $feedPage(3), 10.0)]));
+
+    $summary = ImportFactory::make($db, $client)->run(new ImportOptions([], null, 'test'));
+
+    assertSame('success', $summary->status, (string) $summary->error);
+    assertSame(3, $summary->fetched);
+    assertSame(3, $summary->inserted);
+    assertSame(3, (int) $db->scalar('SELECT COUNT(*) FROM mandi_prices'));
+
+    $log = $db->selectOne('SELECT * FROM import_logs ORDER BY id DESC LIMIT 1');
+    assertSame('success', (string) $log['status']);
+    assertSame(3, (int) $log['records_inserted']);
+    assertTrue($log['completed_at'] !== null, 'the log row must be closed');
+});
+
+test('re-importing the same feed writes nothing new', function () use ($importSettings, $feedPage): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $db = Database::instance();
+
+    $first = ImportFactory::make($db, new DataGovApiClient($importSettings, new ArrayHttpClient([new HttpResponse(200, $feedPage(3), 10.0)])));
+    $first->run(new ImportOptions([], null, 'test'));
+
+    $second = ImportFactory::make($db, new DataGovApiClient($importSettings, new ArrayHttpClient([new HttpResponse(200, $feedPage(3), 10.0)])));
+    $summary = $second->run(new ImportOptions([], null, 'test'));
+
+    assertSame(0, $summary->inserted);
+    assertSame(0, $summary->updated);
+    assertSame(3, $summary->skipped);
+    assertSame(3, (int) $db->scalar('SELECT COUNT(*) FROM mandi_prices'), 'no duplicate rows');
+});
+
+test('a changed feed updates in place', function () use ($importSettings, $feedPage): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $db = Database::instance();
+
+    ImportFactory::make($db, new DataGovApiClient($importSettings, new ArrayHttpClient([new HttpResponse(200, $feedPage(2), 10.0)])))
+        ->run(new ImportOptions([], null, 'test'));
+
+    $summary = ImportFactory::make($db, new DataGovApiClient($importSettings, new ArrayHttpClient([new HttpResponse(200, $feedPage(2, '6000'), 10.0)])))
+        ->run(new ImportOptions([], null, 'test'));
+
+    assertSame(2, $summary->updated);
+    assertSame(2, (int) $db->scalar('SELECT COUNT(*) FROM mandi_prices'));
+    assertSame(6000.0, (float) $db->scalar('SELECT modal_price FROM mandi_prices LIMIT 1'));
+});
+
+test('rejected records are counted, stored and do not stop the run', function () use ($importSettings, $feedPage): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $db = Database::instance();
+    $client = new DataGovApiClient($importSettings, new ArrayHttpClient([new HttpResponse(200, $feedPage(2, '5850', true), 10.0)]));
+
+    $summary = ImportFactory::make($db, $client)->run(new ImportOptions([], null, 'test'));
+
+    assertSame('partial', $summary->status);
+    assertSame(2, $summary->inserted);
+    assertSame(1, $summary->failed);
+    assertSame(1, (int) $db->scalar('SELECT COUNT(*) FROM import_record_errors'));
+
+    $error = $db->selectOne('SELECT * FROM import_record_errors LIMIT 1');
+    assertTrue(str_contains((string) $error['reason'], 'arrival_date'), (string) $error['reason']);
+    assertTrue(str_contains((string) $error['raw_record'], 'TEST-CROP-BAD'), 'the raw record must be kept');
+});
+
+test('a missing required field aborts before anything is written', function () use ($importSettings): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $db = Database::instance();
+
+    // A response with no price column at all — the shape an upstream rename would produce.
+    $body = (string) json_encode(['records' => [[
+        'state' => 'TEST-STATE', 'district' => 'TEST-DISTRICT', 'market' => 'TEST-MANDI',
+        'commodity' => 'TEST-CROP', 'arrival_date' => '19/08/2026', 'some_new_price_name' => '5850',
+    ]]]);
+
+    $summary = ImportFactory::make($db, new DataGovApiClient($importSettings, new ArrayHttpClient([new HttpResponse(200, $body, 10.0)])))
+        ->run(new ImportOptions([], null, 'test'));
+
+    assertSame('failed', $summary->status);
+    assertTrue(str_contains((string) $summary->error, 'modal_price'), (string) $summary->error);
+    assertSame(0, (int) $db->scalar('SELECT COUNT(*) FROM mandi_prices'), 'nothing may be written');
+});
+
+test('an API failure is logged and never throws', function () use ($importSettings): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $db = Database::instance();
+
+    $summary = ImportFactory::make($db, new DataGovApiClient($importSettings, new ArrayHttpClient([new HttpResponse(503, 'upstream down', 5.0)])))
+        ->run(new ImportOptions([], null, 'test'));
+
+    assertSame('failed', $summary->status);
+    assertSame(0, (int) $db->scalar('SELECT COUNT(*) FROM mandi_prices'));
+
+    $log = $db->selectOne('SELECT * FROM import_logs ORDER BY id DESC LIMIT 1');
+    assertSame('failed', (string) $log['status']);
+    assertTrue($log['error_message'] !== null);
+    assertSame(0, (int) $db->scalar('SELECT COUNT(*) FROM api_health_checks WHERE success = 1'));
+    assertTrue((int) $db->scalar('SELECT COUNT(*) FROM api_health_checks') > 0, 'the failure must reach the health log');
+});
+
+test('pagination walks until the feed is exhausted', function () use ($importSettings, $feedPage): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $db = Database::instance();
+
+    // pageLimit is 5: a full page then a short page.
+    $http = new ArrayHttpClient([
+        new HttpResponse(200, $feedPage(5, '5850', false, 7), 10.0),
+        new HttpResponse(200, $feedPage(2, '5850', false, 7), 10.0),
+    ]);
+    $summary = ImportFactory::make($db, new DataGovApiClient($importSettings, $http))->run(new ImportOptions([], null, 'test'));
+
+    assertSame(7, $summary->fetched);
+    assertSame(2, $summary->apiRequests);
+    assertTrue(str_contains($http->requestedUrls[1], 'offset=5'), $http->requestedUrls[1]);
+});
+
+test('maxRecords caps the run', function () use ($importSettings, $feedPage): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $db = Database::instance();
+    $http = new ArrayHttpClient([new HttpResponse(200, $feedPage(2), 10.0), new HttpResponse(200, $feedPage(5), 10.0)]);
+
+    $summary = ImportFactory::make($db, new DataGovApiClient($importSettings, $http))->run(new ImportOptions([], 2, 'test'));
+
+    assertSame(2, $summary->fetched);
+    assertSame(1, count($http->requestedUrls), 'only one request should be made');
+});
+
+test('a dry run writes no prices but still logs', function () use ($importSettings, $feedPage): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $db = Database::instance();
+
+    $summary = ImportFactory::make($db, new DataGovApiClient($importSettings, new ArrayHttpClient([new HttpResponse(200, $feedPage(3), 10.0)])))
+        ->run(new ImportOptions([], null, 'test', true));
+
+    assertSame('success', $summary->status);
+    assertSame(3, $summary->inserted, 'the decision is still reported');
+    assertSame(0, (int) $db->scalar('SELECT COUNT(*) FROM mandi_prices'), 'but nothing is written');
+});
+
+test('the frequency guard blocks a too-early run', function () use ($importSettings, $feedPage): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $db = Database::instance();
+    $service = ImportFactory::make($db, new DataGovApiClient($importSettings, new ArrayHttpClient([new HttpResponse(200, $feedPage(1), 10.0)])));
+
+    assertTrue($service->isDueToRun(60), 'the first run is always due');
+    $service->run(new ImportOptions([], null, 'test'));
+    assertTrue(!$service->isDueToRun(60), 'a run minutes later is not due');
+    assertTrue($service->isDueToRun(0), 'a zero interval is always due');
+});
+
+test('the import lock refuses a second concurrent run', function (): void {
+    $path = sys_get_temp_dir() . '/mandiupdate-test-' . getmypid() . '.lock';
+    $first = new \MandiUpdate\Services\Import\ImportLock($path);
+    $second = new \MandiUpdate\Services\Import\ImportLock($path);
+
+    assertTrue($first->acquire(), 'the first lock should be granted');
+    assertTrue(!$second->acquire(), 'the second must be refused');
+
+    $first->release();
+    assertTrue($second->acquire(), 'released locks are reusable');
+    $second->release();
+    @unlink($path);
 });
 
 echo "\n" . str_repeat('-', 50) . "\n";
