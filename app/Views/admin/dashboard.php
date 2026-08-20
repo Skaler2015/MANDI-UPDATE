@@ -69,8 +69,17 @@
 </div>
 
 <div class="card">
-  <h2>अगला कदम</h2>
-  <p>यह इंस्टॉलेशन Phase&nbsp;1 पर है: स्ट्रक्चर, डेटाबेस स्कीमा, सुरक्षित API कॉन्फ़िगरेशन और API टेस्ट टूल तैयार हैं।
-     इम्पोर्टर और सार्वजनिक पेज तभी सक्षम किए जाने चाहिए जब
-     <a href="/admin/?page=api-test">API टेस्ट</a> सफल हो और फ़ील्ड मैपिंग सत्यापित हो जाए।</p>
+  <h2>त्वरित कार्य</h2>
+  <ul class="quick-links">
+    <li><a href="/admin/?page=api-test">API टेस्ट चलाएँ</a> — फ़ील्ड मैपिंग जाँचें</li>
+    <li><a href="/admin/?page=imports">इम्पोर्ट चलाएँ / लॉग देखें</a></li>
+    <li><a href="/admin/?page=api-health">API हेल्थ</a></li>
+    <li><a href="/admin/?page=system">बैकअप और कैश</a></li>
+  </ul>
+  <?php if ((int) $stats['total_records'] === 0): ?>
+    <p class="alert alert-warning">
+      अभी कोई भाव संग्रहित नहीं है। पहले <a href="/admin/?page=api-test">API टेस्ट</a> सफल करें और
+      फ़ील्ड मैपिंग <code>config/api.php</code> में पिन करें — उसके बाद ही इम्पोर्टर चलाएँ।
+    </p>
+  <?php endif; ?>
 </div>

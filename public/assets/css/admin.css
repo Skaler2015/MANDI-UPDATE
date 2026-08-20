@@ -89,3 +89,8 @@ code.break { word-break: break-all; }
 .bad { color: var(--bad); }
 .hint { color: var(--muted); font-size: 0.85rem; margin-top: 18px; }
 .foot { color: var(--muted); font-size: 0.85rem; padding: 10px 16px 30px; }
+
+.quick-links { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.quick-links li { padding: 9px 12px; background: var(--green-050); border: 1px solid var(--line); border-radius: 8px; color: var(--muted); }
+.quick-links a { font-weight: 600; text-decoration: none; }
+@media (min-width: 720px) { .quick-links { grid-template-columns: repeat(2, 1fr); } }
