@@ -20,14 +20,22 @@ use MandiUpdate\Helpers\Str;
  */
 final class PriceQueryRepository
 {
-    /** Joined columns every price listing needs. */
-    private const PRICE_SELECT = '
+    /**
+     * Joined columns every price listing needs.
+     *
+     * Names come out as `COALESCE(NULLIF(name_hi, ''), name)`: the Hindi name
+     * when an administrator has supplied one, otherwise the name exactly as the
+     * feed published it. The feed is English, so most rows show English until
+     * the Hindi names are filled in — that is a gap in the data, not a bug, and
+     * a blank is never shown for it. Slugs stay English so URLs never move.
+     */
+    private const PRICE_SELECT = "
         p.id, p.price_date, p.variety, p.grade, p.min_price, p.max_price, p.modal_price,
         p.arrival, p.arrival_unit, p.updated_at, p.is_manually_edited,
-        s.name AS state_name, s.slug AS state_slug,
-        d.name AS district_name, d.slug AS district_slug,
-        m.name AS market_name, m.slug AS market_slug,
-        c.name AS commodity_name, c.slug AS commodity_slug';
+        COALESCE(NULLIF(s.name_hi, ''), s.name) AS state_name, s.slug AS state_slug,
+        COALESCE(NULLIF(d.name_hi, ''), d.name) AS district_name, d.slug AS district_slug,
+        COALESCE(NULLIF(m.name_hi, ''), m.name) AS market_name, m.slug AS market_slug,
+        COALESCE(NULLIF(c.name_hi, ''), c.name) AS commodity_name, c.slug AS commodity_slug";
 
     private const PRICE_JOINS = '
         FROM mandi_prices p
@@ -217,17 +225,27 @@ final class PriceQueryRepository
 
     // ------------------------------------------------------------ taxonomy
 
-    /** @return array<string,mixed>|null */
+    /**
+     * @return array<string,mixed>|null `name` is the display name (Hindi when
+     *         available); `name_en` is always the name the feed published.
+     */
     public function stateBySlug(string $slug): ?array
     {
-        return $this->db->selectOne('SELECT * FROM states WHERE slug = :slug AND status = 1 LIMIT 1', ['slug' => $slug]);
+        return $this->db->selectOne(
+            "SELECT id, slug, status, name AS name_en, name_hi,
+                    COALESCE(NULLIF(name_hi, ''), name) AS name
+               FROM states WHERE slug = :slug AND status = 1 LIMIT 1",
+            ['slug' => $slug]
+        );
     }
 
     /** @return array<string,mixed>|null */
     public function districtBySlug(int $stateId, string $slug): ?array
     {
         return $this->db->selectOne(
-            'SELECT * FROM districts WHERE state_id = :state AND slug = :slug AND status = 1 LIMIT 1',
+            "SELECT id, state_id, slug, status, name AS name_en, name_hi,
+                    COALESCE(NULLIF(name_hi, ''), name) AS name
+               FROM districts WHERE state_id = :state AND slug = :slug AND status = 1 LIMIT 1",
             ['state' => $stateId, 'slug' => $slug]
         );
     }
@@ -240,7 +258,9 @@ final class PriceQueryRepository
     {
         foreach ($slugCandidates as $slug) {
             $row = $this->db->selectOne(
-                'SELECT * FROM markets WHERE district_id = :district AND slug = :slug AND status = 1 LIMIT 1',
+                "SELECT id, state_id, district_id, slug, status, name AS name_en, name_hi,
+                        COALESCE(NULLIF(name_hi, ''), name) AS name
+                   FROM markets WHERE district_id = :district AND slug = :slug AND status = 1 LIMIT 1",
                 ['district' => $districtId, 'slug' => $slug]
             );
             if ($row !== null) {
@@ -254,7 +274,12 @@ final class PriceQueryRepository
     /** @return array<string,mixed>|null */
     public function commodityBySlug(string $slug): ?array
     {
-        return $this->db->selectOne('SELECT * FROM commodities WHERE slug = :slug AND status = 1 LIMIT 1', ['slug' => $slug]);
+        return $this->db->selectOne(
+            "SELECT id, slug, status, name AS name_en, name_hi,
+                    COALESCE(NULLIF(name_hi, ''), name) AS name
+               FROM commodities WHERE slug = :slug AND status = 1 LIMIT 1",
+            ['slug' => $slug]
+        );
     }
 
     /**
@@ -267,7 +292,7 @@ final class PriceQueryRepository
         $limit = max(1, min(100, $limit));
 
         return $this->db->select(
-            "SELECT s.id, s.name, s.slug,
+            "SELECT s.id, COALESCE(NULLIF(s.name_hi, ''), s.name) AS name, s.slug,
                     (SELECT COUNT(*) FROM markets m WHERE m.state_id = s.id AND m.status = 1) AS market_count
                FROM states s
               WHERE s.status = 1
@@ -281,11 +306,11 @@ final class PriceQueryRepository
     public function districtsForState(int $stateId): array
     {
         return $this->db->select(
-            'SELECT d.id, d.name, d.slug,
+            "SELECT d.id, COALESCE(NULLIF(d.name_hi, ''), d.name) AS name, d.slug,
                     (SELECT COUNT(*) FROM markets m WHERE m.district_id = d.id AND m.status = 1) AS market_count
                FROM districts d
               WHERE d.state_id = :state AND d.status = 1
-              ORDER BY d.name ASC',
+              ORDER BY d.name ASC",
             ['state' => $stateId]
         );
     }
@@ -294,7 +319,8 @@ final class PriceQueryRepository
     public function marketsForDistrict(int $districtId): array
     {
         return $this->db->select(
-            'SELECT id, name, slug FROM markets WHERE district_id = :district AND status = 1 ORDER BY name ASC',
+            "SELECT id, COALESCE(NULLIF(name_hi, ''), name) AS name, slug
+               FROM markets WHERE district_id = :district AND status = 1 ORDER BY name ASC",
             ['district' => $districtId]
         );
     }
@@ -312,7 +338,8 @@ final class PriceQueryRepository
         $since = date('Y-m-d', strtotime("-{$days} days"));
 
         return $this->db->select(
-            "SELECT m.id, m.name, m.slug, d.name AS district_name, d.slug AS district_slug,
+            "SELECT m.id, COALESCE(NULLIF(m.name_hi, ''), m.name) AS name, m.slug,
+                    COALESCE(NULLIF(d.name_hi, ''), d.name) AS district_name, d.slug AS district_slug,
                     COUNT(p.id) AS record_count
                FROM markets m
                INNER JOIN districts d ON d.id = m.district_id
@@ -320,7 +347,7 @@ final class PriceQueryRepository
                       ON p.market_id = m.id
                      AND p.price_date >= :since
               WHERE m.state_id = :state AND m.status = 1
-              GROUP BY m.id, m.name, m.slug, d.name, d.slug
+              GROUP BY m.id, m.name, m.name_hi, m.slug, d.name, d.name_hi, d.slug
               HAVING record_count > 0
               ORDER BY record_count DESC, m.name ASC
               LIMIT {$limit}",
@@ -341,12 +368,12 @@ final class PriceQueryRepository
         $params['since'] = date('Y-m-d', strtotime("-{$days} days"));
 
         return $this->db->select(
-            "SELECT c.id, c.name, c.slug, COUNT(p.id) AS record_count
+            "SELECT c.id, COALESCE(NULLIF(c.name_hi, ''), c.name) AS name, c.slug, COUNT(p.id) AS record_count
                FROM mandi_prices p
                INNER JOIN commodities c ON c.id = p.commodity_id
               WHERE " . implode(' AND ', $where) . "
                 AND p.price_date >= :since
-              GROUP BY c.id, c.name, c.slug
+              GROUP BY c.id, c.name, c.name_hi, c.slug
               ORDER BY record_count DESC, c.name ASC
               LIMIT {$limit}",
             $params
@@ -364,7 +391,8 @@ final class PriceQueryRepository
         $limit = max(1, min(30, $limit));
 
         return $this->db->select(
-            "SELECT m.id, m.name, m.slug, d.name AS district_name, d.slug AS district_slug,
+            "SELECT m.id, COALESCE(NULLIF(m.name_hi, ''), m.name) AS name, m.slug,
+                    COALESCE(NULLIF(d.name_hi, ''), d.name) AS district_name, d.slug AS district_slug,
                     s.slug AS state_slug,
                     CASE WHEN m.district_id = :district THEN 0 ELSE 1 END AS distance_rank
                FROM markets m
@@ -432,7 +460,7 @@ final class PriceQueryRepository
     public function commoditiesForMarketOnDate(int $marketId, string $date): array
     {
         return $this->db->select(
-            'SELECT c.id, c.name, c.slug,
+            "SELECT c.id, COALESCE(NULLIF(c.name_hi, ''), c.name) AS name, c.slug,
                     MIN(p.min_price)             AS min_price,
                     MAX(p.max_price)             AS max_price,
                     ROUND(AVG(p.modal_price), 2) AS modal_price,
@@ -440,8 +468,8 @@ final class PriceQueryRepository
                FROM mandi_prices p
                INNER JOIN commodities c ON c.id = p.commodity_id
               WHERE p.market_id = :market AND p.price_date = :date
-              GROUP BY c.id, c.name, c.slug
-              ORDER BY c.name ASC',
+              GROUP BY c.id, c.name, c.name_hi, c.slug
+              ORDER BY c.name ASC",
             ['market' => $marketId, 'date' => $date]
         );
     }
@@ -461,11 +489,13 @@ final class PriceQueryRepository
     public function search(string $term, int $limit = 20): array
     {
         $key = Str::compareKey($term);
+        $raw = Str::squish($term);
+
         if ($key === '') {
             return [];
         }
 
-        $results = $this->searchPass($key . '%', $limit);
+        $results = $this->searchPass($key . '%', $raw . '%', $limit);
 
         if (count($results) < $limit) {
             $seen = [];
@@ -473,7 +503,7 @@ final class PriceQueryRepository
                 $seen[$row['type'] . ':' . $row['id']] = true;
             }
 
-            foreach ($this->searchPass('%' . $key . '%', $limit) as $row) {
+            foreach ($this->searchPass('%' . $key . '%', '%' . $raw . '%', $limit) as $row) {
                 $id = $row['type'] . ':' . $row['id'];
                 if (!isset($seen[$id])) {
                     $results[] = $row;
@@ -488,15 +518,20 @@ final class PriceQueryRepository
         return array_slice($results, 0, $limit);
     }
 
-    /** @return list<array<string,mixed>> */
-    private function searchPass(string $pattern, int $limit): array
+    /**
+     * @param string $pattern   folded pattern, matched against `name_key`
+     * @param string $hiPattern pattern as typed, matched against `name_hi`
+     * @return list<array<string,mixed>>
+     */
+    private function searchPass(string $pattern, string $hiPattern, int $limit): array
     {
         $limit = max(1, min(50, $limit));
 
         // Markets rank first: a farmer searching "Sikar" wants the mandi.
         $sql = "
-            SELECT 'market' AS type, m.id, m.name, m.slug, d.slug AS district_slug, s.slug AS state_slug,
-                   d.name AS district_name, s.name AS state_name, 1 AS rank_order
+            SELECT 'market' AS type, m.id, COALESCE(NULLIF(m.name_hi, ''), m.name) AS name, m.slug, d.slug AS district_slug, s.slug AS state_slug,
+                   COALESCE(NULLIF(d.name_hi, ''), d.name) AS district_name,
+                   COALESCE(NULLIF(s.name_hi, ''), s.name) AS state_name, 1 AS rank_order
               FROM markets m
               INNER JOIN districts d ON d.id = m.district_id
               INNER JOIN states s    ON s.id = m.state_id
@@ -505,7 +540,7 @@ final class PriceQueryRepository
 
         $sql .= "
             UNION ALL
-            SELECT 'commodity' AS type, c.id, c.name, c.slug, NULL AS district_slug, NULL AS state_slug,
+            SELECT 'commodity' AS type, c.id, COALESCE(NULLIF(c.name_hi, ''), c.name) AS name, c.slug, NULL AS district_slug, NULL AS state_slug,
                    NULL AS district_name, NULL AS state_name, 2 AS rank_order
               FROM commodities c
              WHERE c.status = 1 AND (c.name_key LIKE :p3 OR c.name_hi LIKE :p4)
@@ -513,8 +548,8 @@ final class PriceQueryRepository
 
         $sql .= "
             UNION ALL
-            SELECT 'district' AS type, d.id, d.name, d.slug, d.slug AS district_slug, s.slug AS state_slug,
-                   NULL AS district_name, s.name AS state_name, 3 AS rank_order
+            SELECT 'district' AS type, d.id, COALESCE(NULLIF(d.name_hi, ''), d.name) AS name, d.slug, d.slug AS district_slug, s.slug AS state_slug,
+                   NULL AS district_name, COALESCE(NULLIF(s.name_hi, ''), s.name) AS state_name, 3 AS rank_order
               FROM districts d
               INNER JOIN states s ON s.id = d.state_id
              WHERE d.status = 1 AND (d.name_key LIKE :p5 OR d.name_hi LIKE :p6)
@@ -522,7 +557,7 @@ final class PriceQueryRepository
 
         $sql .= "
             UNION ALL
-            SELECT 'state' AS type, s.id, s.name, s.slug, NULL AS district_slug, s.slug AS state_slug,
+            SELECT 'state' AS type, s.id, COALESCE(NULLIF(s.name_hi, ''), s.name) AS name, s.slug, NULL AS district_slug, s.slug AS state_slug,
                    NULL AS district_name, NULL AS state_name, 4 AS rank_order
               FROM states s
              WHERE s.status = 1 AND (s.name_key LIKE :p7 OR s.name_hi LIKE :p8)
@@ -531,8 +566,10 @@ final class PriceQueryRepository
         return $this->db->select(
             "SELECT * FROM ({$sql}) AS results ORDER BY rank_order ASC, name ASC LIMIT {$limit}",
             [
-                'p1' => $pattern, 'p2' => $pattern, 'p3' => $pattern, 'p4' => $pattern,
-                'p5' => $pattern, 'p6' => $pattern, 'p7' => $pattern, 'p8' => $pattern,
+                'p1' => $pattern, 'p2' => $hiPattern,
+                'p3' => $pattern, 'p4' => $hiPattern,
+                'p5' => $pattern, 'p6' => $hiPattern,
+                'p7' => $pattern, 'p8' => $hiPattern,
             ]
         );
     }

@@ -13,7 +13,7 @@ use MandiUpdate\Helpers\Url;
 $name = (string) $commodity['name'];
 ?>
 <h1><?= e($name) ?> मंडी भाव आज</h1>
-<p class="updated"><?= e($freshness) ?> · हर मंडी की अपनी नवीनतम उपलब्ध तिथि का भाव</p>
+<p class="updated"><?= e($freshness) ?><?= empty($sourceName) ? '' : ' · अंग्रेज़ी में: ' . e((string) $sourceName) ?> · हर मंडी की अपनी नवीनतम उपलब्ध तिथि का भाव</p>
 
 <?= $view->render('public.partials.ad-slot', ['slot' => 'header', 'client' => $adsense]) ?>
 

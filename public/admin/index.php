@@ -25,6 +25,7 @@ use MandiUpdate\Core\Session;
 use MandiUpdate\Core\View;
 use MandiUpdate\Models\ApiHealthRepository;
 use MandiUpdate\Models\SeoPageRepository;
+use MandiUpdate\Models\TaxonomyAdminRepository;
 use MandiUpdate\Models\ImportLogRepository;
 use MandiUpdate\Models\MandiPriceRepository;
 use MandiUpdate\Models\TaxonomyRepository;
@@ -58,7 +59,7 @@ Session::start();
 $view = new View((string) Config::get('app.paths.views'));
 $page = Request::enum(
     'page',
-    ['login', 'logout', 'dashboard', 'api-test', 'imports', 'import-detail', 'api-health', 'seo', 'system'],
+    ['login', 'logout', 'dashboard', 'api-test', 'imports', 'import-detail', 'api-health', 'seo', 'system', 'names'],
     'dashboard'
 );
 
@@ -151,6 +152,15 @@ switch ($page) {
             'activePage'  => 'seo',
             'currentUser' => $currentUser,
             'content'     => renderSeo($view, $db),
+        ]);
+        break;
+
+    case 'names':
+        echo $view->render('admin.layout', [
+            'title'       => 'नाम (हिंदी)',
+            'activePage'  => 'names',
+            'currentUser' => $currentUser,
+            'content'     => renderNames($view, $db),
         ]);
         break;
 
@@ -433,6 +443,60 @@ function renderApiHealth(View $view, Database $db): string
                 : null,
         ],
         'checks' => $health->recent(25),
+    ]);
+}
+
+function renderNames(View $view, Database $db): string
+{
+    $repository = new TaxonomyAdminRepository($db);
+    $type = (string) Request::input('type', 'commodities');
+
+    if (!TaxonomyAdminRepository::isValidType($type)) {
+        $type = 'commodities';
+    }
+
+    $saved = null;
+
+    if (Request::isPost() && Request::post('action') === 'save') {
+        Csrf::requireValidToken();
+
+        $names = $_POST['name_hi'] ?? [];
+        $updated = 0;
+
+        if (is_array($names)) {
+            foreach ($names as $id => $value) {
+                if (!is_scalar($value) || !ctype_digit((string) $id)) {
+                    continue;
+                }
+                $repository->updateHindiName($type, (int) $id, (string) $value);
+                $updated++;
+            }
+        }
+
+        if ($updated > 0) {
+            // Names appear in titles, listings and search results, so anything
+            // already cached is now out of date.
+            Cache::flushAll();
+        }
+
+        $saved = sprintf('%d नाम सहेजे गए। कैश साफ़ कर दिया गया।', $updated);
+    }
+
+    $search = (string) Request::input('q', '');
+    $perPage = 50;
+    $page = Request::int('page_no', 1, 1, 10000);
+    $total = $repository->count($type, $search);
+
+    return $view->render('admin.names', [
+        'type'    => $type,
+        'types'   => TaxonomyAdminRepository::TYPES,
+        'rows'    => $repository->list($type, $search, $perPage, ($page - 1) * $perPage),
+        'search'  => $search,
+        'page'    => $page,
+        'perPage' => $perPage,
+        'total'   => $total,
+        'missing' => $repository->missingHindiCount($type),
+        'saved'   => $saved,
     ]);
 }
 

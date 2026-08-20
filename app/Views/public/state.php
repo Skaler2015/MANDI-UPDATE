@@ -19,7 +19,7 @@ use MandiUpdate\Helpers\Url;
 $stateSlug = (string) $state['slug'];
 ?>
 <h1><?= e((string) $state['name']) ?> मंडी भाव आज</h1>
-<p class="updated"><?= e($freshness) ?>
+<p class="updated"><?= e($freshness) ?><?= empty($sourceName) ? '' : ' · अंग्रेज़ी में: ' . e((string) $sourceName) ?>
   <?php if ($districts !== []): ?> · <?= e((string) count($districts)) ?> जिले<?php endif; ?>
   <?php if ($total > 0): ?> · <?= e(Format::indianNumber($total)) ?> भाव<?php endif; ?>
 </p>

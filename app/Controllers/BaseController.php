@@ -113,6 +113,27 @@ abstract class BaseController
         return str_starts_with($image, 'http') ? $image : Url::absolute($image);
     }
 
+    /**
+     * The name the feed published, when a Hindi name is being shown instead.
+     *
+     * Worth surfacing: it confirms which mandi a page is about for anyone who
+     * knows it by its English name, and keeps that spelling on the page for
+     * search engines. Returns null when the two are the same.
+     *
+     * @param array<string,mixed>|null $row a row from a *BySlug lookup
+     */
+    protected function sourceName(?array $row): ?string
+    {
+        if ($row === null) {
+            return null;
+        }
+
+        $display = trim((string) ($row['name'] ?? ''));
+        $source = trim((string) ($row['name_en'] ?? ''));
+
+        return ($source !== '' && $source !== $display) ? $source : null;
+    }
+
     protected function schema(): SchemaBuilder
     {
         return new SchemaBuilder(Url::base());

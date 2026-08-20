@@ -24,7 +24,7 @@ $marketSlug = (string) $market['slug'];
 $marketName = (string) $market['name'];
 ?>
 <h1><?= e($marketName) ?> मंडी भाव आज</h1>
-<p class="updated"><?= e($freshness) ?> ·
+<p class="updated"><?= e($freshness) ?><?= empty($sourceName) ? '' : ' · अंग्रेज़ी में: ' . e((string) $sourceName) ?> ·
   <a href="<?= e(Url::district($stateSlug, $districtSlug)) ?>"><?= e((string) $district['name']) ?></a>,
   <a href="<?= e(Url::state($stateSlug)) ?>"><?= e((string) $state['name']) ?></a>
 </p>

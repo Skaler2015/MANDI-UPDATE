@@ -31,7 +31,7 @@ $commodityName = (string) $commodity['name'];
 $today = $series[0] ?? null;
 ?>
 <h1><?= e($marketName) ?> मंडी <?= e($commodityName) ?> भाव आज</h1>
-<p class="updated"><?= e($freshness) ?></p>
+<p class="updated"><?= e($freshness) ?><?= empty($sourceName) ? '' : ' · अंग्रेज़ी में: ' . e((string) $sourceName) ?></p>
 
 <?php if ($today !== null): ?>
 <section class="price-summary">

@@ -87,6 +87,19 @@ php cron/import_mandi_prices.php                       # then the full feed
 Check `/admin/?page=imports` for the run, and `/admin/?page=api-health` for
 response times and failures.
 
+## 6b. Hindi names
+
+```bash
+php bin/seed_hindi_names.php
+```
+
+Fills Hindi names for states and ~120 common crops. Mandi and district names are
+added from the admin panel (**नाम**) as you confirm their local spellings —
+they are not machine-transliterated, because a mandi shown under the wrong name
+misleads exactly like a wrong price. Anything without a Hindi name keeps the
+English the feed published; URLs are always built from the English name, so
+filling one in never moves a page.
+
 ## 7. Cron jobs
 
 hPanel → Advanced → Cron Jobs → *Create new cron job* → Custom:

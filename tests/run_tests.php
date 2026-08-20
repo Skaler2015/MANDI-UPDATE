@@ -49,6 +49,7 @@ use MandiUpdate\Core\Router;
 use MandiUpdate\Services\Maintenance\DatabaseBackup;
 use MandiUpdate\Models\SeoPageRepository;
 use MandiUpdate\Models\SiteSettingsRepository;
+use MandiUpdate\Models\TaxonomyAdminRepository;
 use MandiUpdate\Services\Chart\SvgLineChart;
 use MandiUpdate\Services\Seo\SchemaBuilder;
 use MandiUpdate\Services\Seo\SitemapGenerator;
@@ -1360,6 +1361,115 @@ test('deleting a backup rejects anything but a real backup filename', function (
     foreach (['../../etc/passwd', 'other.sql.gz', '..', 'mandiupdate-2026.sql.gz'] as $name) {
         assertTrue(!$backup->delete($name), "must refuse: {$name}");
     }
+});
+
+echo "\nHindi names\n";
+test('the curated list folds onto the keys the database stores', function (): void {
+    $lists = require dirname(__DIR__) . '/database/seeders/hindi_names.php';
+
+    $commodities = [];
+    foreach ($lists['commodities'] as $english => $hindi) {
+        $commodities[Str::compareKey((string) $english)] = $hindi;
+    }
+    $states = [];
+    foreach ($lists['states'] as $english => $hindi) {
+        $states[Str::compareKey((string) $english)] = $hindi;
+    }
+
+    assertSame('सरसों', $commodities[Str::compareKey('Mustard')] ?? null);
+    assertSame('गेहूँ', $commodities[Str::compareKey('Wheat')] ?? null);
+    assertSame('ग्वार', $commodities[Str::compareKey('Guar Seed')] ?? null);
+    assertSame('राजस्थान', $states[Str::compareKey('Rajasthan')] ?? null);
+    assertSame('मध्य प्रदेश', $states[Str::compareKey('Madhya Pradesh')] ?? null);
+});
+test('every curated value is actually Devanagari', function (): void {
+    $lists = require dirname(__DIR__) . '/database/seeders/hindi_names.php';
+
+    foreach (array_merge($lists['states'], $lists['commodities']) as $english => $hindi) {
+        assertTrue(
+            preg_match('/^[\p{Devanagari}\s\p{P}]+$/u', (string) $hindi) === 1,
+            "not a Hindi name for {$english}: {$hindi}"
+        );
+    }
+});
+
+$hindiDb = $seedSite();
+$hindiDb->run("UPDATE commodities SET name_hi = 'सरसों' WHERE slug = 'test-mustard'");
+$hindiDb->run("UPDATE markets SET name_hi = 'सीकर' WHERE slug = 'test-sikar'");
+$hindiDb->run("UPDATE states SET name_hi = 'राजस्थान' WHERE slug = 'test-state'");
+Cache::flushAll();
+
+test('pages show the Hindi name once it is filled in', function () use ($get, $hindiDb): void {
+    $html = $get($hindiDb, '/test-state/test-district/test-sikar-mandi/test-mustard/');
+
+    assertTrue(str_contains($html, 'सीकर मंडी सरसों भाव आज'), 'the H1 should use the Hindi names');
+    assertTrue(str_contains($html, 'राजस्थान'), 'the breadcrumb should use the Hindi state name');
+});
+test('names without a Hindi entry keep the English the feed published', function () use ($get, $hindiDb): void {
+    $html = $get($hindiDb, '/test-state/test-district/test-sikar-mandi/');
+
+    assertTrue(str_contains($html, 'Test-Wheat') || str_contains($html, 'Test-Guar'), 'untranslated crops stay in English');
+    assertTrue(!str_contains($html, '<td></td>'), 'a missing Hindi name must never render as a blank');
+});
+test('adding a Hindi name never moves a URL', function () use ($get, $hindiDb): void {
+    $html = $get($hindiDb, '/test-state/');
+
+    assertTrue(str_contains($html, '/test-state/test-district/test-sikar-mandi/'), 'the English slug must be unchanged');
+    assertTrue(!str_contains($html, '/सीकर/'), 'URLs must not switch to Devanagari');
+});
+test('search works in both scripts', function () use ($hindiDb): void {
+    $repo = new \MandiUpdate\Models\PriceQueryRepository($hindiDb);
+
+    $english = $repo->search('sikar');
+    assertTrue($english !== [], 'the English name should still find the mandi');
+    assertSame('सीकर', $english[0]['name'], 'but the result should display in Hindi');
+
+    assertTrue($repo->search('सीकर') !== [], 'the Hindi name should find it too');
+    assertTrue($repo->search('सरसों') !== [], 'Hindi crop search should work');
+});
+
+test('the source English name is kept visible for identification', function () use ($get, $hindiDb): void {
+    $html = $get($hindiDb, '/test-state/test-district/test-sikar-mandi/test-mustard/');
+
+    assertTrue(str_contains($html, 'अंग्रेज़ी में:'), 'the page should still name the mandi as the feed does');
+    assertTrue(str_contains($html, 'Test-Sikar'), 'the source spelling should appear');
+    assertTrue(str_contains($html, 'सीकर मंडी सरसों भाव आज'), 'while the heading stays Hindi');
+});
+
+echo "\nAdmin name editor\n";
+test('the editor lists rows and counts what is still missing', function () use ($hindiDb): void {
+    $repo = new TaxonomyAdminRepository($hindiDb);
+
+    $rows = $repo->list('commodities', '', 50, 0);
+    assertTrue($rows !== [], 'commodities should be listed');
+    assertTrue($repo->count('commodities') >= 2);
+    assertTrue($repo->missingHindiCount('commodities') >= 1, 'untranslated crops should be counted');
+});
+test('the editor saves and clears a Hindi name', function () use ($hindiDb): void {
+    $repo = new TaxonomyAdminRepository($hindiDb);
+    $row = $repo->list('markets', 'jaipur', 5, 0)[0] ?? null;
+    assertTrue($row !== null, 'expected to find the mandi');
+
+    $repo->updateHindiName('markets', (int) $row['id'], '  जयपुर  ');
+    assertSame('जयपुर', (string) $hindiDb->scalar('SELECT name_hi FROM markets WHERE id = :id', ['id' => $row['id']]));
+
+    $repo->updateHindiName('markets', (int) $row['id'], '');
+    assertSame(null, $hindiDb->scalar('SELECT name_hi FROM markets WHERE id = :id', ['id' => $row['id']]));
+});
+test('the editor searches in both scripts', function () use ($hindiDb): void {
+    $repo = new TaxonomyAdminRepository($hindiDb);
+
+    assertTrue($repo->list('markets', 'sikar', 10, 0) !== [], 'English search');
+    assertTrue($repo->list('markets', 'सीकर', 10, 0) !== [], 'Hindi search');
+});
+test('an unknown taxonomy type is refused, not queried', function () use ($hindiDb): void {
+    $repo = new TaxonomyAdminRepository($hindiDb);
+
+    assertTrue(!TaxonomyAdminRepository::isValidType('users'));
+    assertSame([], $repo->list('users; DROP TABLE users', '', 10, 0));
+    assertSame(0, $repo->count('users'));
+    assertTrue(!$repo->updateHindiName('users', 1, 'x'));
+    assertTrue((int) $hindiDb->scalar('SELECT COUNT(*) FROM markets') > 0, 'the database must be untouched');
 });
 
 echo "\n" . str_repeat('-', 50) . "\n";

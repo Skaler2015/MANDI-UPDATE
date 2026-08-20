@@ -27,13 +27,17 @@ final class CommodityController extends BaseController
             'rows'       => $rows,
             'latestDate' => $latestDate,
             'freshness'  => $this->dataFreshness($latestDate),
+            'sourceName' => $this->sourceName($commodity),
             'adsense'    => $this->adsenseClient(),
         ]);
 
         $name = (string) $commodity['name'];
 
-        $description = 'विभिन्न मंडियों में ' . $name . ' का नवीनतम उपलब्ध भाव — मंडी के अनुसार न्यूनतम, '
-            . 'अधिकतम और मॉडल भाव की तुलना करें।';
+        $sourceName = $this->sourceName($commodity);
+
+        $description = 'विभिन्न मंडियों में ' . $name
+            . ($sourceName === null ? '' : ' (' . $sourceName . ')')
+            . ' का नवीनतम उपलब्ध भाव — मंडी के अनुसार न्यूनतम, अधिकतम और मॉडल भाव की तुलना करें।';
 
         $schema = $this->schema();
         if ($rows !== []) {

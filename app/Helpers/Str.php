@@ -115,8 +115,12 @@ final class Str
         if ($value === null) {
             return '';
         }
+
         $value = mb_strtolower(self::squish($value), 'UTF-8');
-        return (string) preg_replace('/[^\p{L}\p{N}]+/u', '', $value);
+
+        // \p{M} keeps combining marks: in Devanagari the vowel signs are marks,
+        // so dropping them would fold "सीकर" to "सकर" and match the wrong name.
+        return (string) preg_replace('/[^\p{L}\p{N}\p{M}]+/u', '', $value);
     }
 
     /** Canonical form of an API field name: "Modal_x0020_Price" -> "modalprice". */

@@ -38,6 +38,7 @@ final class StateController extends BaseController
             'districts'   => $this->prices->districtsForState($stateId),
             'markets'     => $this->prices->popularMarkets($stateId, 12),
             'commodities' => $this->prices->popularCommodities($scope, 12),
+            'sourceName'  => $this->sourceName($state),
             'adsense'     => $this->adsenseClient(),
         ]);
 

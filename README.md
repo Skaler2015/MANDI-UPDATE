@@ -110,9 +110,28 @@ Day-on-day change is labelled तेजी / मंदी / स्थिर and 
 arithmetic between two dates — there are no forecasts or trading advice
 anywhere on the site.
 
+**Language.** The interface is Hindi throughout — headings, labels, table
+columns, dates, the trust pages and the admin panel. The *data* is a different
+matter: data.gov.in publishes mandi, district, state and crop names in English,
+so those appear in English until a Hindi name is supplied. Each taxonomy table
+has a `name_hi` column; where it is filled the site shows it, and where it is
+empty the page keeps the name exactly as the feed published it rather than
+guessing a transliteration. Search matches both scripts either way, and the
+source English name stays visible on the page for identification.
+
+```bash
+php bin/seed_hindi_names.php              # states + ~120 common crops
+php bin/seed_hindi_names.php --unmatched  # list names still without Hindi
+```
+
+Districts and mandis are deliberately not in the seed list — there are thousands
+and their Hindi spellings vary locally, so they are typed in from the admin
+panel (**नाम**) as they are confirmed. Slugs and URLs are always built from the
+English name, so adding a Hindi name never moves a page.
+
 **Admin** (`/admin/`, `noindex`, login required): dashboard, import log with
-per-run rejected records, API health monitor, the API test page, and SEO
-controls (site identity, title templates, verification and analytics IDs,
+per-run rejected records, API health monitor, the API test page, Hindi name
+editor, and SEO controls (site identity, title templates, verification and analytics IDs,
 AdSense client, per-page overrides, sitemap cache).
 
 **Performance** (Phase 7): a full-page cache (production only, flushed
@@ -359,7 +378,7 @@ app/
 config/              app.php, database.php, api.php
 database/migrations/ MySQL schema, applied in filename order
 bin/                 migrate.php, create_admin.php, api_test.php,
-                     backup_database.php, security_check.php
+                     backup_database.php, security_check.php, seed_hindi_names.php
 app/Controllers/     public page controllers (home, state, district, mandi, …)
 cron/                import_mandi_prices.php — the scheduled importer
 storage/             logs/, cache/, api-tests/, backups/  (git-ignored)
@@ -377,7 +396,8 @@ php tests/run_tests.php
 and pagination behaviour, secret redaction, the duplicate rules, full importer
 round trips, URL building, trend arithmetic, structured data, SEO settings and
 overrides, sitemap and robots generation, the SVG chart, listing filters, and
-page and query caching, rate limiting, database backups, and every public route
+page and query caching, rate limiting, database backups, Hindi name handling,
+and every public route
 — including that markup from the feed can never render, that an invalid URL
 segment never reaches a query, that an empty database still renders, and that a
 broken one shows a service page instead of a stack trace.

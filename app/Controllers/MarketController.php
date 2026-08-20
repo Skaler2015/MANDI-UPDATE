@@ -44,12 +44,17 @@ final class MarketController extends BaseController
             'crops'       => $latestDate === null ? [] : $this->prices->commoditiesForMarketOnDate($marketId, $latestDate),
             'recentDates' => $recentDates,
             'nearby'      => $this->prices->nearbyMarkets((int) $state['id'], (int) $district['id'], $marketId, 10),
+            'sourceName'  => $this->sourceName($market),
             'adsense'     => $this->adsenseClient(),
         ]);
 
         $marketName = (string) $market['name'];
 
-        $description = $marketName . ' मंडी में उपलब्ध नवीनतम कृषि भाव — फसल, किस्म और ग्रेड के अनुसार '
+        $sourceName = $this->sourceName($market);
+
+        $description = $marketName . ' मंडी'
+            . ($sourceName === null ? '' : ' (' . $sourceName . ')')
+            . ' में उपलब्ध नवीनतम कृषि भाव — फसल, किस्म और ग्रेड के अनुसार '
             . 'न्यूनतम, अधिकतम, मॉडल भाव और आवक।'
             . ($latestDate === null ? '' : ' भाव तिथि: ' . Format::hindiDate($latestDate) . '।');
 

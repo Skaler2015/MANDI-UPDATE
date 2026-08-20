@@ -94,3 +94,22 @@ code.break { word-break: break-all; }
 .quick-links li { padding: 9px 12px; background: var(--green-050); border: 1px solid var(--line); border-radius: 8px; color: var(--muted); }
 .quick-links a { font-weight: 600; text-decoration: none; }
 @media (min-width: 720px) { .quick-links { grid-template-columns: repeat(2, 1fr); } }
+
+.type-tabs { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
+.type-tabs a, .type-tabs strong { padding: 6px 14px; border-radius: 999px; text-decoration: none; font-size: 0.92rem; }
+.type-tabs a { border: 1px solid var(--line); color: var(--green-700); }
+.type-tabs a:hover { background: var(--green-100); }
+.type-tabs strong { background: var(--green-700); color: var(--white); }
+
+.name-search { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 8px; }
+.name-search label { margin: 0 0 4px; }
+.name-search input { max-width: 280px; }
+.name-search .btn { margin-top: 0; }
+
+.name-table td { vertical-align: middle; white-space: normal; }
+.name-table input[type=text] { min-width: 180px; }
+.name-table .sub { color: var(--muted); font-size: 0.78rem; }
+
+.pagination { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin: 4px 0 20px; font-size: 0.92rem; }
+.pagination a { text-decoration: none; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--white); }
+.pagination .page-info { color: var(--muted); }

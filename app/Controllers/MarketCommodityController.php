@@ -25,6 +25,19 @@ final class MarketCommodityController extends BaseController
         '365' => 'पिछले 1 वर्ष',
     ];
 
+    /**
+     * "Sikar / Mustard" — the source names, when Hindi ones are being shown.
+     *
+     * @param array<string,mixed> $market
+     * @param array<string,mixed> $commodity
+     */
+    private function sourceNamePair(array $market, array $commodity): ?string
+    {
+        $parts = array_filter([$this->sourceName($market), $this->sourceName($commodity)]);
+
+        return $parts === [] ? null : implode(' / ', $parts);
+    }
+
     public function handle(string $stateSlug, string $districtSlug, string $marketSegment, string $commoditySlug): string
     {
         $state = $this->prices->stateBySlug($stateSlug);
@@ -77,13 +90,18 @@ final class MarketCommodityController extends BaseController
             'ranges'     => self::RANGES,
             'baseUrl'    => Url::marketCommodity($stateSlug, $districtSlug, (string) $market['slug'], $commoditySlug),
             'otherCrops' => $latestDate === null ? [] : $this->prices->commoditiesForMarketOnDate($marketId, $latestDate),
+            'sourceName' => $this->sourceNamePair($market, $commodity),
             'adsense'    => $this->adsenseClient(),
         ]);
 
         $marketName = (string) $market['name'];
         $commodityName = (string) $commodity['name'];
 
-        $description = $marketName . ' मंडी में ' . $commodityName . ' का नवीनतम उपलब्ध भाव — न्यूनतम, अधिकतम '
+        $pair = $this->sourceNamePair($market, $commodity);
+
+        $description = $marketName . ' मंडी'
+            . ($pair === null ? '' : ' (' . $pair . ')')
+            . ' में ' . $commodityName . ' का नवीनतम उपलब्ध भाव — न्यूनतम, अधिकतम '
             . 'और मॉडल भाव के साथ पिछले दिनों का भाव इतिहास।'
             . ($latestDate === null ? '' : ' भाव तिथि: ' . Format::hindiDate($latestDate) . '।');
 
