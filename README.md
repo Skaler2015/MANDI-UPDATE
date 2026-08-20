@@ -178,6 +178,9 @@ Then create the schema and the first admin user:
 php bin/migrate.php            # apply migrations
 php bin/migrate.php --status   # show what is applied / pending
 
+# No shell on your host? Import database/schema.sql in phpMyAdmin instead —
+# it creates every table and records the migrations as applied.
+
 php bin/create_admin.php "Your Name" you@example.com
 ```
 
@@ -221,7 +224,9 @@ Pinning turns a silent upstream rename into a loud error instead of a guess.
 
 ## Deploying on Hostinger
 
-Full checklist: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md). In short:
+Full checklist: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — or in Hindi,
+[`docs/DEPLOYMENT-hi.md`](docs/DEPLOYMENT-hi.md), which also covers hosting
+plans without SSH (phpMyAdmin import + one-off cron jobs). In short:
 
 1. **Upload** the project *outside* `public_html`, e.g. to `/home/uXXXX/mandiupdate`.
 2. **Point the domain's document root at `public/`**

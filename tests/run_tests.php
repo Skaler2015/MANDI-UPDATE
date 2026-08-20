@@ -1472,6 +1472,46 @@ test('an unknown taxonomy type is refused, not queried', function () use ($hindi
     assertTrue((int) $hindiDb->scalar('SELECT COUNT(*) FROM markets') > 0, 'the database must be untouched');
 });
 
+echo "\nCombined schema file\n";
+test('schema.sql covers every migration', function (): void {
+    $root = dirname(__DIR__);
+    $schema = (string) file_get_contents($root . '/database/schema.sql');
+    $files = glob($root . '/database/migrations/*.sql') ?: [];
+
+    assertTrue($files !== [], 'no migrations found');
+
+    foreach ($files as $file) {
+        $name = basename($file);
+        assertTrue(
+            str_contains($schema, "'" . $name . "'"),
+            "{$name} is missing from schema.sql — run: php bin/build_schema_sql.php"
+        );
+    }
+});
+test('schema.sql creates every table the migrations create', function (): void {
+    $root = dirname(__DIR__);
+    $schema = (string) file_get_contents($root . '/database/schema.sql');
+
+    $tables = [];
+    foreach (glob($root . '/database/migrations/*.sql') ?: [] as $file) {
+        preg_match_all('/CREATE TABLE (?:IF NOT EXISTS )?`([a-z_]+)`/i', (string) file_get_contents($file), $m);
+        $tables = array_merge($tables, $m[1]);
+    }
+
+    assertTrue(count($tables) >= 10, 'expected the full schema, found ' . count($tables) . ' tables');
+
+    foreach ($tables as $table) {
+        assertTrue(
+            str_contains($schema, '`' . $table . '`'),
+            "table {$table} is missing from schema.sql — run: php bin/build_schema_sql.php"
+        );
+    }
+
+    // The bookkeeping table has to be there too, or a later CLI migrate would
+    // try to apply everything a second time.
+    assertTrue(str_contains($schema, '`migrations`'), 'schema.sql must create the migrations table');
+});
+
 echo "\n" . str_repeat('-', 50) . "\n";
 printf("%d passed, %d failed\n\n", $passed, $failed);
 exit($failed === 0 ? 0 : 1);
