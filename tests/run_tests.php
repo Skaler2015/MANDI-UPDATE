@@ -837,6 +837,25 @@ test('markup in a feed value is stripped before storage and never renders', func
     assertTrue(str_contains($html, 'Test-Guar'), 'the cleaned name should still be shown');
 });
 
+test('the arrival column is hidden when the feed carries no quantity', function () use ($get, $seedSite): void {
+    Cache::flushAll();
+    $db = $seedSite();
+
+    // The real data.gov.in mandi feed has no arrival field at all.
+    $db->run('UPDATE mandi_prices SET arrival = NULL');
+    Cache::flushAll();
+
+    $html = $get($db, '/test-state/test-district/test-sikar-mandi/');
+    assertTrue(!str_contains($html, '<th class="num">आवक</th>'), 'an all-empty column should not be shown');
+    assertTrue(str_contains($html, 'मॉडल भाव'), 'the price columns must still be there');
+});
+test('the arrival column appears when the data has it', function () use ($get, $seedSite): void {
+    Cache::flushAll();
+    $db = $seedSite(); // the seeder sends arrivals
+
+    $html = $get($db, '/test-state/test-district/test-sikar-mandi/');
+    assertTrue(str_contains($html, 'आवक'), 'a populated column should be shown');
+});
 test('every price page states the data date rather than claiming to be live', function () use ($get, $siteDb): void {
     foreach (['/', '/test-state/', '/test-state/test-district/test-sikar-mandi/'] as $path) {
         $html = $get($siteDb, $path);

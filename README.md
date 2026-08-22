@@ -19,44 +19,51 @@ Development follows the phase plan in the project brief.
 | Phase | Scope | State |
 |---|---|---|
 | 1 | Project structure, database schema, secure API config, admin login | **done** |
-| 2 | API connection, API test tooling, importer, normalisation | **done — but the live API request is still unverified, see below** |
+| 2 | API connection, API test tooling, importer, normalisation | **done and verified against the live API** |
 | 3 | Cron, duplicate protection, import logs, error handling | **done** |
 | 4 | Home / state / district / mandi / commodity pages, search | **done** |
 | 5 | Sitemaps, robots.txt, schema.org structured data, admin SEO controls | **done** |
 | 6 | Price history, trend chart, search, filters | **done** |
 | 7 | Caching, performance tuning, security audit, backups, deployment | **done** |
 
-### ⚠️ The live API request has not been made yet
+### ✅ The API is verified (2026-08-22)
 
-The brief's first task requires a **real** request to data.gov.in, so that field
-names are read off an actual response rather than assumed. That request could
-not be completed in the environment this code was written in: outbound access to
-`api.data.gov.in` and `data.gov.in` is blocked there by network policy
-(the proxy answers `403` to `CONNECT`, i.e. `cURL error 56: CONNECT tunnel
-failed`).
+A live request to data.gov.in now succeeds, and the field mapping in
+`config/api.php` is pinned to what the response actually contained:
 
-Consequently:
-
-* **No field name in this repository is presented as verified.** The application
-  discovers field names from the response it receives and reports what it found;
-  `config/api.php` ships with an **empty** `field_map` on purpose.
-* **The importer refuses to write anything** if a required field is missing from
-  the response — it aborts the run and logs the field names it did receive, so a
-  wrong guess cannot reach the price history.
-* Until a real import has run, the public site shows an honest empty state
-  rather than any sample data.
-
-Run this from a host that can reach data.gov.in (your laptop, or Hostinger over
-SSH) and the verification completes in one command:
-
-```bash
-php bin/api_test.php --limit=5 --probe --report=storage/api-tests/report.md
+```
+state, district, market, commodity, variety, grade,
+arrival_date, min_price, max_price, modal_price
 ```
 
-See [`docs/PHASE-1-REPORT.md`](docs/PHASE-1-REPORT.md) for exactly what was
-built, what was verified, and what that command will confirm.
+Resource id: `9ef84268-d588-465a-a308-a864a43d0070` — *Current Daily Price of
+Various Commodities from Various Markets (Mandi)*, Department of Agriculture and
+Farmers Welfare (DMI). The id quoted in the original brief
+(`9ef84628-…-a864a34d0070`) has two transposed digit pairs and answers
+"Meta not found"; the one above is the working id.
 
----
+Two things the feed does **not** carry, confirmed rather than assumed:
+
+* **`arrival` (आवक)** — no arrival quantity in either mandi dataset. The column
+  is therefore hidden unless a row actually has a value, and no unit is claimed.
+* **`source_record_id`** — absent, so rows are identified by their logical key.
+
+A sibling dataset, `35985678-0d79-46b4-9ed6-6f13308a1d24` (*Variety-wise Daily
+Market Prices Data of Commodity*), holds the same data under Title_Case field
+names (`State`, `Min_Price`, …) and starts from 2014. Field discovery handles
+that spelling too, so it can be swapped in via `MANDI_RESOURCE_ID` without a
+code change.
+
+Verify any deployment for yourself with:
+
+```bash
+php bin/api_test.php --limit=5 --probe
+php bin/find_resource.php mandi          # if an id ever stops working
+```
+
+Still outstanding: confirm the resource's licence terms on data.gov.in for
+advertising-supported use, and save the licence URL in the admin SEO page if you
+want it asserted in structured data.
 
 ## What the site does
 

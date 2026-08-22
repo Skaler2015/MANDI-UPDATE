@@ -97,9 +97,16 @@ $today = $series[0] ?? null;
         <figcaption>मॉडल भाव (₹ प्रति क्विंटल) — <?= e($ranges[$range] ?? '') ?>। बिंदु पर माउस/टैप करने पर तिथि और भाव दिखते हैं।</figcaption>
       </figure>
     <?php endif; ?>
+    <?php
+    $showArrival = false;
+    foreach ($series as $row) {
+        if (($row['arrival'] ?? null) !== null) { $showArrival = true; break; }
+    }
+    ?>
     <div class="table-scroll">
       <table class="prices">
-        <thead><tr><th>तिथि</th><th class="num">मॉडल</th><th class="num">न्यूनतम</th><th class="num">अधिकतम</th><th class="num">आवक</th></tr></thead>
+        <thead><tr><th>तिथि</th><th class="num">मॉडल</th><th class="num">न्यूनतम</th><th class="num">अधिकतम</th>
+          <?php if ($showArrival): ?><th class="num">आवक</th><?php endif; ?></tr></thead>
         <tbody>
         <?php foreach ($series as $row): ?>
           <tr>
@@ -109,7 +116,9 @@ $today = $series[0] ?? null;
             </td>
             <td class="num"><?= e(Format::rupees($row['min_price'])) ?></td>
             <td class="num"><?= e(Format::rupees($row['max_price'])) ?></td>
-            <td class="num"><?= $row['arrival'] === null ? '—' : e(Format::indianNumber($row['arrival'], 2)) ?></td>
+            <?php if ($showArrival): ?>
+              <td class="num"><?= $row['arrival'] === null ? '—' : e(Format::indianNumber($row['arrival'], 2)) ?></td>
+            <?php endif; ?>
           </tr>
         <?php endforeach; ?>
         </tbody>
