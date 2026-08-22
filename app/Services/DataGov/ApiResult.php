@@ -22,6 +22,12 @@ final class ApiResult
         public readonly float $durationMs,
         public readonly ?int $httpStatus,
         public readonly ?string $rawBodyExcerpt,
+        /**
+         * True when the call failed only because the API refuses to page that
+         * deep. The importer treats it as the end of a partition, not as a
+         * broken feed.
+         */
+        public readonly bool $resultWindowExceeded = false,
     ) {
     }
 
@@ -41,7 +47,8 @@ final class ApiResult
         string $redactedUrl,
         int $attempts,
         float $durationMs,
-        ?HttpResponse $response = null
+        ?HttpResponse $response = null,
+        bool $resultWindowExceeded = false
     ): self {
         return new self(
             false,
@@ -51,7 +58,8 @@ final class ApiResult
             $attempts,
             $durationMs,
             $response?->status,
-            $response === null ? null : substr($response->body, 0, 2000)
+            $response === null ? null : substr($response->body, 0, 2000),
+            $resultWindowExceeded
         );
     }
 }

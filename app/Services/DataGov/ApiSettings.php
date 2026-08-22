@@ -25,6 +25,9 @@ final class ApiSettings
         public readonly int $maxPages = 100,
         public readonly int $throttleMs = 500,
         public readonly array $fieldMap = [],
+        public readonly int $resultWindow = 10000,
+        public readonly string $partitionField = 'state',
+        public readonly string $subPartitionField = 'district',
     ) {
     }
 
@@ -43,6 +46,9 @@ final class ApiSettings
             (int) Config::get('api.max_pages', 100),
             (int) Config::get('api.throttle_ms', 500),
             (array) Config::get('api.field_map', []),
+            (int) Config::get('api.result_window', 10000),
+            (string) Config::get('api.partition_field', 'state'),
+            (string) Config::get('api.sub_partition_field', 'district'),
         );
     }
 
@@ -74,7 +80,10 @@ final class ApiSettings
             $this->pageLimit,
             $this->maxPages,
             $this->throttleMs,
-            $this->fieldMap
+            $this->fieldMap,
+            $this->resultWindow,
+            $this->partitionField,
+            $this->subPartitionField
         );
     }
 
@@ -92,12 +101,34 @@ final class ApiSettings
             $this->pageLimit,
             $this->maxPages,
             $this->throttleMs,
-            $this->fieldMap
+            $this->fieldMap,
+            $this->resultWindow,
+            $this->partitionField,
+            $this->subPartitionField
         );
     }
 
     public function endpoint(): string
     {
         return $this->baseUrl . '/' . $this->resourceId;
+    }
+
+    /**
+     * Highest offset that may still be requested for a page of `$limit` rows.
+     * Anything past this is refused by the API's result window, so the importer
+     * splits the query instead of asking.
+     */
+    public function maxOffsetFor(int $limit): int
+    {
+        if ($this->resultWindow <= 0) {
+            return PHP_INT_MAX;
+        }
+
+        return max(0, $this->resultWindow - max(1, $limit));
+    }
+
+    public function partitioningEnabled(): bool
+    {
+        return $this->resultWindow > 0 && trim($this->partitionField) !== '';
     }
 }

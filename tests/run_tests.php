@@ -597,6 +597,162 @@ test('pagination walks until the feed is exhausted', function () use ($importSet
     assertTrue(str_contains($http->requestedUrls[1], 'offset=5'), $http->requestedUrls[1]);
 });
 
+echo "\nResult window and query splitting\n";
+
+/**
+ * The refusal the live endpoint sends when offset + limit passes 10,000:
+ * HTTP 200, no `records` key, and the Elasticsearch complaint nested inside
+ * `message`. Copied from a real response, not invented.
+ */
+$windowRefusal = (string) json_encode([
+    'message' => (string) json_encode([
+        'error' => ['root_cause' => [[
+            'type'   => 'query_phase_execution_exception',
+            'reason' => 'Result window is too large, from + size must be less than or equal to: [10000] but was [10001]. '
+                . 'See the scroll api for a more efficient way to request large data sets. This limit can be set by '
+                . 'changing the [index.max_result_window] index level setting.',
+        ]]],
+        'status' => 500,
+    ]),
+    'version' => '2.2.0',
+    'status'  => 'error',
+]);
+
+test('the result-window refusal is recognised, not reported as a broken feed', function () use ($parser, $windowRefusal): void {
+    try {
+        $parser->parse($windowRefusal, 'application/json');
+        assertTrue(false, 'parsing should have raised');
+    } catch (\MandiUpdate\Services\DataGov\ResultWindowExceeded $e) {
+        assertSame(10000, $e->window);
+        assertSame(10001, $e->requested);
+        assertTrue(str_contains($e->getMessage(), 'Split') || str_contains($e->getMessage(), 'split'), $e->getMessage());
+    }
+});
+
+test('a page past the window is refused locally instead of being requested', function (): void {
+    $settings = new ApiSettings('https://api.example.test/resource', 'rid', 'test-key-1234567890', 'json', 5, 2, 0, 0, 5, 20, 0, [], 10);
+    $http = new ArrayHttpClient([]);
+
+    $result = (new DataGovApiClient($settings, $http))->fetchPage(5, 10);
+
+    assertTrue(!$result->ok);
+    assertTrue($result->resultWindowExceeded, 'the caller must be able to tell this apart from a real failure');
+    assertSame(0, count($http->requestedUrls), 'a guaranteed refusal is not worth a round trip');
+});
+
+/** SYNTHETIC TEST DATA — not real mandi prices. */
+$rowsFor = static function (string $state, int $from, int $to): array {
+    $rows = [];
+    for ($i = $from; $i < $to; $i++) {
+        $rows[] = [
+            'state' => $state, 'district' => 'TEST-DISTRICT', 'market' => 'TEST-MANDI',
+            'commodity' => 'TEST-CROP-' . $i, 'variety' => 'Local', 'grade' => 'FAQ',
+            'arrival_date' => '19/08/2026', 'min_price' => '5400', 'max_price' => '6100',
+            'modal_price' => '5850',
+        ];
+    }
+
+    return $rows;
+};
+$envelope = static fn (array $records, int $total): string => (string) json_encode([
+    'status' => 'ok', 'total' => $total, 'count' => count($records), 'records' => $records,
+]);
+
+// pageLimit 5 and a result window of 10: the walk may ask for offset 0 and 5,
+// and offset 10 is past the window — the same shape as the live feed, scaled
+// down so a test can reach the edge in two pages.
+$windowedSettings = new ApiSettings('https://api.example.test/resource', 'rid', 'test-key-1234567890', 'json', 5, 2, 0, 0, 5, 20, 0, [], 10, 'state', 'district');
+
+test('a walk cut short by the window is re-asked state by state', function () use ($windowedSettings, $rowsFor, $envelope): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $db = Database::instance();
+
+    $http = new ArrayHttpClient([
+        // Pass 1: two full pages, and the feed says there are 12 rows in all.
+        new HttpResponse(200, $envelope($rowsFor('TEST-STATE-A', 0, 5), 12), 10.0),
+        new HttpResponse(200, $envelope($rowsFor('TEST-STATE-B', 0, 5), 12), 10.0),
+        // Split by state: each query starts again at offset 0 and reaches rows
+        // pass 1 never could.
+        new HttpResponse(200, $envelope($rowsFor('TEST-STATE-A', 0, 5), 6), 10.0),
+        new HttpResponse(200, $envelope($rowsFor('TEST-STATE-A', 5, 6), 6), 10.0),
+        new HttpResponse(200, $envelope($rowsFor('TEST-STATE-B', 0, 5), 6), 10.0),
+        new HttpResponse(200, $envelope($rowsFor('TEST-STATE-B', 5, 6), 6), 10.0),
+    ]);
+
+    $summary = ImportFactory::make($db, new DataGovApiClient($windowedSettings, $http))->run(new ImportOptions([], null, 'test'));
+
+    assertSame('success', $summary->status, (string) $summary->error);
+    assertSame(6, count($http->requestedUrls), 'two pages, then one split query per state');
+    assertTrue(str_contains(urldecode($http->requestedUrls[2]), 'filters[state]=TEST-STATE-A'), urldecode($http->requestedUrls[2]));
+    assertTrue(str_contains(urldecode($http->requestedUrls[4]), 'filters[state]=TEST-STATE-B'), urldecode($http->requestedUrls[4]));
+    assertSame(12, $summary->inserted, 'the rows beyond the window are reached');
+    assertSame(10, $summary->skipped, 'the overlap with pass 1 is recognised by record hash');
+    assertSame(12, (int) $db->scalar('SELECT COUNT(*) FROM mandi_prices'));
+});
+
+test('a state known only to the database is still queried for', function () use ($windowedSettings, $rowsFor, $envelope): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $db = Database::instance();
+
+    // A state from an earlier run whose rows all sit past the window this time:
+    // without the database half of the split it would never be asked for.
+    $db->insert('states', ['name' => 'TEST-STATE-C', 'name_key' => 'test state c', 'slug' => 'test-state-c']);
+
+    $http = new ArrayHttpClient([
+        new HttpResponse(200, $envelope($rowsFor('TEST-STATE-A', 0, 5), 12), 10.0),
+        new HttpResponse(200, $envelope($rowsFor('TEST-STATE-A', 5, 10), 12), 10.0),
+        new HttpResponse(200, $envelope($rowsFor('TEST-STATE-A', 0, 5), 10), 10.0),
+        new HttpResponse(200, $envelope($rowsFor('TEST-STATE-A', 5, 10), 10), 10.0),
+        new HttpResponse(200, $envelope($rowsFor('TEST-STATE-C', 0, 2), 2), 10.0),
+    ]);
+
+    $summary = ImportFactory::make($db, new DataGovApiClient($windowedSettings, $http))->run(new ImportOptions([], null, 'test'));
+
+    assertSame('success', $summary->status, (string) $summary->error);
+    assertTrue(str_contains(urldecode($http->requestedUrls[4]), 'filters[state]=TEST-STATE-C'), urldecode($http->requestedUrls[4]));
+    assertSame(12, $summary->inserted, '10 for state A plus the 2 only the database knew where to look for');
+});
+
+test('--no-partition stops at the window and imports only what one query reaches', function () use ($windowedSettings, $rowsFor, $envelope): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $db = Database::instance();
+
+    $http = new ArrayHttpClient([
+        new HttpResponse(200, $envelope($rowsFor('TEST-STATE-A', 0, 5), 12), 10.0),
+        new HttpResponse(200, $envelope($rowsFor('TEST-STATE-B', 0, 5), 12), 10.0),
+    ]);
+
+    $summary = ImportFactory::make($db, new DataGovApiClient($windowedSettings, $http))
+        ->run(new ImportOptions([], null, 'test', false, false));
+
+    assertSame('success', $summary->status, 'a window that stops the walk is a limit, not a failure');
+    assertSame(2, count($http->requestedUrls), 'no split queries are made');
+    assertSame(10, $summary->inserted);
+});
+
+test('a query already narrowed to one state is split on district instead', function () use ($windowedSettings, $rowsFor, $envelope): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $db = Database::instance();
+
+    $withDistrict = static function (array $rows, string $district): array {
+        return array_map(static fn (array $row): array => ['district' => $district] + $row, $rows);
+    };
+
+    $http = new ArrayHttpClient([
+        new HttpResponse(200, $envelope($withDistrict($rowsFor('TEST-STATE-A', 0, 5), 'TEST-DIST-1'), 12), 10.0),
+        new HttpResponse(200, $envelope($withDistrict($rowsFor('TEST-STATE-A', 5, 10), 'TEST-DIST-2'), 12), 10.0),
+        new HttpResponse(200, $envelope($withDistrict($rowsFor('TEST-STATE-A', 0, 5), 'TEST-DIST-1'), 5), 10.0),
+        new HttpResponse(200, $envelope($withDistrict($rowsFor('TEST-STATE-A', 5, 10), 'TEST-DIST-2'), 5), 10.0),
+    ]);
+
+    $summary = ImportFactory::make($db, new DataGovApiClient($windowedSettings, $http))
+        ->run(new ImportOptions(['state' => 'TEST-STATE-A'], null, 'test'));
+
+    assertSame('success', $summary->status, (string) $summary->error);
+    assertTrue(str_contains(urldecode($http->requestedUrls[2]), 'filters[district]=TEST-DIST-1'), urldecode($http->requestedUrls[2]));
+    assertTrue(str_contains(urldecode($http->requestedUrls[2]), 'filters[state]=TEST-STATE-A'), 'the caller\'s own filter is kept');
+});
+
 test('maxRecords caps the run', function () use ($importSettings, $feedPage): void {
     Database::setTestConnection(makeSqliteSchema());
     $db = Database::instance();

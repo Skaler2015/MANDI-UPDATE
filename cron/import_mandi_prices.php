@@ -16,7 +16,16 @@ declare(strict_types=1);
  *   --max=N           stop after roughly N records
  *   --force           ignore the frequency guard and run now
  *   --dry-run         do everything except write prices
+ *   --no-partition    do not split the query when the API's result window is hit
  *   --quiet           print only the final summary line
+ *
+ * The API answers any one query with at most 10,000 rows, however many the
+ * dataset holds. A normal run therefore walks the feed, and when that walk is
+ * cut short it re-asks state by state (and district by district inside a state
+ * that is still too large), each query starting again at offset 0. Rows already
+ * stored are recognised by their record hash and counted as skipped, so the
+ * overlap between queries costs nothing but the request. --no-partition turns
+ * the splitting off and imports only the first 10,000 rows.
  *
  * Hostinger cron (hourly):
  *   0 * * * * /usr/bin/php /home/uXXXX/mandiupdate/cron/import_mandi_prices.php >> /home/uXXXX/mandiupdate/storage/logs/cron.log 2>&1
@@ -102,7 +111,8 @@ $summary = $service->run(new ImportOptions(
     $filters,
     isset($options['max']) ? max(1, (int) $options['max']) : null,
     'cron',
-    isset($options['dry-run'])
+    isset($options['dry-run']),
+    !isset($options['no-partition'])
 ));
 
 echo '[' . date('Y-m-d H:i:s') . '] ' . $summary->line() . PHP_EOL;

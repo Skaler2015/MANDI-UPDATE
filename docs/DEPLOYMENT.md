@@ -87,6 +87,13 @@ php cron/import_mandi_prices.php                       # then the full feed
 Check `/admin/?page=imports` for the run, and `/admin/?page=api-health` for
 response times and failures.
 
+The API answers any one query with at most 10,000 rows (`offset + limit` cannot
+pass that), so the full run walks the feed and then re-asks it state by state —
+each query starting again at offset 0 — until it has everything. Rows already
+stored are recognised by their record hash and counted as skipped, so a full run
+reports a large `skipped` figure by design. `--no-partition` imports only the
+first 10,000 rows; `MANDI_API_MAX_PAGES` caps requests for the whole run.
+
 ## 6b. Hindi names
 
 ```bash

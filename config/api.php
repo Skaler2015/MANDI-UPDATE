@@ -21,8 +21,41 @@ return [
     'max_retries'       => Env::int('MANDI_API_MAX_RETRIES', 3),
     'retry_base_delay'  => Env::int('MANDI_API_RETRY_BASE_DELAY', 2),
     'page_limit'        => Env::int('MANDI_API_PAGE_LIMIT', 1000),
-    'max_pages'         => Env::int('MANDI_API_MAX_PAGES', 100),
+    // Hard ceiling on API requests per run, shared across every split query
+    // (§47). A national run costs roughly one request per state plus the first
+    // pass, so this leaves headroom without ever becoming unbounded.
+    'max_pages'         => Env::int('MANDI_API_MAX_PAGES', 250),
     'throttle_ms'       => Env::int('MANDI_API_THROTTLE_MS', 500),
+
+    /**
+     * How deep the API lets a single query be paged.
+     *
+     * The endpoint is backed by Elasticsearch, whose `index.max_result_window`
+     * is 10,000: a request for offset 10000 is answered with HTTP 200 and an
+     * envelope carrying `"Result window is too large, from + size must be less
+     * than or equal to: [10000]"` instead of records. It is a hard limit on one
+     * query, not on the dataset — the importer works around it by splitting the
+     * walk into per-state queries (see `partition_field`), each of which starts
+     * again at offset 0.
+     */
+    'result_window' => Env::int('MANDI_API_RESULT_WINDOW', 10000),
+
+    /**
+     * Field the importer partitions on when a query holds more rows than
+     * `result_window`. The values are not hard-coded: they come from the states
+     * already in the database plus whatever the un-partitioned first pass saw,
+     * so a state the feed spells its own way is picked up rather than missed.
+     * Set to '' to turn partitioning off (the run then stops at the window and
+     * says so in the log).
+     */
+    'partition_field' => Env::string('MANDI_API_PARTITION_FIELD', 'state'),
+
+    /**
+     * Field used to split a single partition that is *itself* larger than the
+     * result window (a state with more than 10,000 rows). '' disables the
+     * second level.
+     */
+    'sub_partition_field' => Env::string('MANDI_API_SUB_PARTITION_FIELD', 'district'),
 
     /**
      * Pinned field mapping: canonical field => exact API field name.

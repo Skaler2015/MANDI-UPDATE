@@ -63,6 +63,46 @@ final class TaxonomyRepository
         ]);
     }
 
+    /**
+     * State names already known, exactly as the feed spelled them.
+     *
+     * Used to supplement the values the importer observes while walking, so a
+     * state whose rows all sit beyond the API's result window on this run is
+     * still queried for. Names come from the feed, never from a hard-coded
+     * list, so a spelling only data.gov.in uses stays intact.
+     *
+     * @return list<string>
+     */
+    public function stateNames(): array
+    {
+        $rows = $this->db->select('SELECT name FROM states ORDER BY name');
+
+        return array_values(array_filter(array_map(
+            static fn (array $row): string => trim((string) ($row['name'] ?? '')),
+            $rows
+        ), static fn (string $name): bool => $name !== ''));
+    }
+
+    /**
+     * District names known for one state, matched on the folded state name so
+     * the caller can pass whatever spelling the feed used.
+     *
+     * @return list<string>
+     */
+    public function districtNames(string $stateName): array
+    {
+        $rows = $this->db->select(
+            'SELECT d.name FROM districts d JOIN states s ON s.id = d.state_id '
+            . 'WHERE s.name_key = :key ORDER BY d.name',
+            ['key' => Str::compareKey($stateName)]
+        );
+
+        return array_values(array_filter(array_map(
+            static fn (array $row): string => trim((string) ($row['name'] ?? '')),
+            $rows
+        ), static fn (string $name): bool => $name !== ''));
+    }
+
     /** Read-only lookup used by the dry-run preview: never creates a row. */
     public function findId(string $table, array $where): ?int
     {

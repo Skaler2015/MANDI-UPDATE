@@ -289,6 +289,27 @@ Two guards stop a mis-set schedule from hammering the government endpoint: an
 `flock` lock that refuses overlapping runs, and a frequency guard that skips a
 run that is not yet due (`--force` overrides it).
 
+### The 10,000-row query limit
+
+The endpoint is served from Elasticsearch, and it will not answer a request
+whose `offset + limit` passes 10,000. With the default page size of 1,000 that
+makes the tenth page the last one any single query can reach — a request for
+offset 10000 comes back as HTTP 200 carrying *"Result window is too large"*
+instead of records.
+
+That caps one query, not the dataset. When a walk is cut short the importer
+re-asks the feed one state at a time, and one district at a time inside a state
+that is still too large; each query starts again at offset 0. The state names
+come from the feed itself — the values seen while walking, plus the states
+already in the database — so a spelling only data.gov.in uses is kept rather
+than guessed at. Rows a later query has already stored are recognised by their
+record hash and counted as skipped, so the overlap costs nothing but the
+request.
+
+`MANDI_API_MAX_PAGES` is the ceiling on requests for the whole run, split
+queries included; the run stops there and says in the log what it did not reach.
+`--no-partition` turns the splitting off and imports only the first 10,000 rows.
+
 ---
 
 ## Backups

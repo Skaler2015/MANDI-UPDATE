@@ -70,6 +70,25 @@ final class DataGovApiClient
             return ApiResult::failure('No resource id configured. Set MANDI_RESOURCE_ID in .env.', $redactedUrl, 0, 0.0);
         }
 
+        // Asking past the result window always fails, so it is not worth a
+        // round trip: refuse locally with the same signal the API would give.
+        if ($offset > $this->settings->maxOffsetFor($limit)) {
+            return ApiResult::failure(
+                sprintf(
+                    'Not requested: offset %d with limit %d goes past the API result window of %d. '
+                    . 'Split the query instead of paging deeper.',
+                    $offset,
+                    $limit,
+                    $this->settings->resultWindow
+                ),
+                $redactedUrl,
+                0,
+                0.0,
+                null,
+                true
+            );
+        }
+
         $started = microtime(true);
         $attempts = 0;
         $lastResponse = null;
@@ -88,6 +107,19 @@ final class DataGovApiClient
             if ($response->ok()) {
                 try {
                     $page = $this->parser->parse($response->body, $response->contentType);
+                } catch (ResultWindowExceeded $e) {
+                    // Not a fault: the caller asked for a page the API will not
+                    // serve. Logged as a warning so a run that hits it does not
+                    // read as a broken feed.
+                    Logger::warning('api', $e->getMessage(), ['url' => $redactedUrl]);
+                    return ApiResult::failure(
+                        $e->getMessage(),
+                        $redactedUrl,
+                        $attempts,
+                        round((microtime(true) - $started) * 1000, 2),
+                        $response,
+                        true
+                    );
                 } catch (Throwable $e) {
                     // A malformed body is not worth retrying — the endpoint
                     // answered, it just answered with something unusable.
@@ -184,6 +216,15 @@ final class DataGovApiClient
             }
 
             $offset += $limit;
+
+            if ($offset > $this->settings->maxOffsetFor($limit)) {
+                Logger::warning('api', sprintf(
+                    'Stopped at the API result window (%d records). Deeper pages are refused by the endpoint; '
+                    . 'split the query to reach the rest.',
+                    $fetched
+                ));
+                break;
+            }
         }
 
         if ($pages >= $this->settings->maxPages) {

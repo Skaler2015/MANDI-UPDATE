@@ -58,6 +58,12 @@ final class ApiResponseParser
         }
 
         if ($records === null) {
+            // Paging past the result window arrives here: HTTP 200, no records,
+            // and the Elasticsearch complaint buried in `message`. It is a
+            // paging limit rather than a broken request, so it gets its own
+            // type and a message an operator can act on.
+            self::assertWithinResultWindow($decoded);
+
             $keys = array_keys($decoded);
             $hint = '';
             foreach (['message', 'error', 'status', 'detail'] as $errKey) {
@@ -80,6 +86,8 @@ final class ApiResponseParser
             : '';
 
         if (in_array($envelopeStatus, ['error', 'failed', 'failure'], true)) {
+            self::assertWithinResultWindow($decoded);
+
             $message = isset($decoded['message']) && is_scalar($decoded['message'])
                 ? (string) $decoded['message']
                 : 'no message given';
@@ -113,6 +121,52 @@ final class ApiResponseParser
             isset($decoded['updated_date']) && is_scalar($decoded['updated_date'])
                 ? (string) $decoded['updated_date']
                 : (isset($decoded['updated']) && is_scalar($decoded['updated']) ? (string) $decoded['updated'] : null),
+        );
+    }
+
+    /**
+     * Raises ResultWindowExceeded when the envelope is the API's
+     * "Result window is too large" refusal.
+     *
+     * The complaint arrives as nested JSON inside `message`, so the whole
+     * envelope is matched as text rather than picked apart key by key — the
+     * nesting has changed shape before and the two phrases have not.
+     *
+     * @param array<string,mixed> $decoded
+     */
+    private static function assertWithinResultWindow(array $decoded): void
+    {
+        $text = json_encode($decoded, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        if (!is_string($text)) {
+            return;
+        }
+
+        $looksLikeWindow = stripos($text, 'Result window is too large') !== false
+            || stripos($text, 'max_result_window') !== false;
+
+        if (!$looksLikeWindow) {
+            return;
+        }
+
+        $window = null;
+        $requested = null;
+        if (preg_match('/less than or equal to:\s*\[(\d+)\]/i', $text, $m) === 1) {
+            $window = (int) $m[1];
+        }
+        if (preg_match('/but was\s*\[(\d+)\]/i', $text, $m) === 1) {
+            $requested = (int) $m[1];
+        }
+
+        throw new ResultWindowExceeded(
+            sprintf(
+                'The API refuses to page this deep: it allows offset + limit up to %s, and %s was asked for. '
+                . 'This caps one query, not the dataset — split the query (the importer does this per state) '
+                . 'so each part starts again at offset 0.',
+                $window === null ? 'its result window' : number_format($window),
+                $requested === null ? 'more' : number_format($requested)
+            ),
+            $window,
+            $requested
         );
     }
 }

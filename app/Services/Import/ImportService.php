@@ -7,6 +7,7 @@ use MandiUpdate\Core\Config;
 use MandiUpdate\Core\Database;
 use MandiUpdate\Core\Logger;
 use MandiUpdate\Core\Redactor;
+use MandiUpdate\Helpers\Str;
 use MandiUpdate\Models\ApiHealthRepository;
 use MandiUpdate\Models\ImportLogRepository;
 use MandiUpdate\Models\MandiPriceRepository;
@@ -40,6 +41,9 @@ use Throwable;
 final class ImportService
 {
     private ?FieldMapResult $fieldMap = null;
+
+    /** API requests still allowed this run, shared across every split query. */
+    private int $pageBudget = 0;
 
     public function __construct(
         private readonly DataGovApiClient $client,
@@ -146,40 +150,206 @@ final class ImportService
     }
 
     /**
+     * Imports everything the query covers, splitting it when the API refuses to
+     * page deep enough to reach the end.
+     *
+     * The endpoint serves this resource from Elasticsearch and will not answer
+     * a request whose `offset + limit` passes 10,000 — the tenth page is the
+     * last one any single query can reach. That is a limit on one query, not on
+     * the dataset, so a feed with more rows than that is imported by asking for
+     * it in narrower slices (per state, and per district inside a state that is
+     * itself too big), each of which starts again at offset 0.
+     *
      * @param array<string,int> $stats
      * @return string|null error message, or null on success
      */
     private function fetchAndStore(int $logId, ImportOptions $options, array &$stats): ?string
     {
         $settings = $this->client->settings();
-        $pageLimit = $settings->pageLimit;
-        $maxPages = max(1, $settings->maxPages);
-        $offset = 0;
 
-        for ($pageNumber = 1; $pageNumber <= $maxPages; $pageNumber++) {
-            $limit = $pageLimit;
+        // One ceiling for the whole run, not per query: splitting must never
+        // turn a bounded walk into an unbounded one (§47).
+        $this->pageBudget = max(1, $settings->maxPages);
+
+        $fields = [];
+        if ($options->partition && $settings->partitioningEnabled()) {
+            foreach ([$settings->partitionField, $settings->subPartitionField] as $field) {
+                $field = trim($field);
+                // A field the caller already pinned with --state/--district
+                // cannot narrow anything further.
+                if ($field !== '' && !isset($options->filters[$field]) && !in_array($field, $fields, true)) {
+                    $fields[] = $field;
+                }
+            }
+        }
+
+        return $this->importQuery($logId, $options, $options->filters, $fields, $stats, 'the feed');
+    }
+
+    /**
+     * Walks one query and, if the result window cut it short, splits it on the
+     * next available field and walks each part.
+     *
+     * @param array<string,string> $filters
+     * @param list<string>         $fields  fields still available to split on
+     * @param array<string,int>    $stats
+     */
+    private function importQuery(
+        int $logId,
+        ImportOptions $options,
+        array $filters,
+        array $fields,
+        array &$stats,
+        string $label
+    ): ?string {
+        $splitField = $fields[0] ?? null;
+        $observed = [];
+
+        $walk = $this->walkPages($logId, $options, $filters, $stats, $observed, $splitField);
+
+        if ($walk->error !== null) {
+            return $walk->error;
+        }
+        if (!$walk->truncated) {
+            return null;
+        }
+
+        if ($splitField === null) {
+            Logger::warning('import', sprintf(
+                '%s holds more rows than one API query can page through (%s) and no field is left to split it '
+                . 'on, so the remainder was not imported. Set MANDI_API_SUB_PARTITION_FIELD to a field that '
+                . 'narrows it further.',
+                ucfirst($label),
+                $walk->remainderLabel()
+            ));
+
+            return null;
+        }
+
+        $values = $this->partitionValues($splitField, $observed, $filters);
+
+        if ($values === []) {
+            Logger::warning('import', sprintf(
+                '%s was cut short by the API result window (%s) and no "%s" values were available to split it on.',
+                ucfirst($label),
+                $walk->remainderLabel(),
+                $splitField
+            ));
+
+            return null;
+        }
+
+        Logger::info('import', sprintf(
+            '%s was cut short by the API result window (%s); splitting it into %d quer%s by %s.',
+            ucfirst($label),
+            $walk->remainderLabel(),
+            count($values),
+            count($values) === 1 ? 'y' : 'ies',
+            $splitField
+        ));
+
+        $rest = array_slice($fields, 1);
+
+        foreach ($values as $value) {
+            if ($this->pageBudget <= 0) {
+                Logger::warning('import', sprintf(
+                    'Page ceiling (%d) reached before %s "%s" was imported; the rest of the split was skipped. '
+                    . 'Raise MANDI_API_MAX_PAGES if the feed is genuinely this large.',
+                    max(1, $this->client->settings()->maxPages),
+                    $splitField,
+                    $value
+                ));
+                break;
+            }
+
+            if ($options->maxRecords !== null && $stats['fetched'] >= $options->maxRecords) {
+                break;
+            }
+
+            $error = $this->importQuery(
+                $logId,
+                $options,
+                array_merge($filters, [$splitField => $value]),
+                $rest,
+                $stats,
+                sprintf('%s "%s"', $splitField, $value)
+            );
+
+            if ($error !== null) {
+                return $error;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Pages through a single query until the feed runs out, the record cap is
+     * reached, or the API's result window stops us.
+     *
+     * @param array<string,string> $filters
+     * @param array<string,int>    $stats
+     * @param array<string,string> $observed    filled with the split field's raw values, folded key => raw value
+     */
+    private function walkPages(
+        int $logId,
+        ImportOptions $options,
+        array $filters,
+        array &$stats,
+        array &$observed,
+        ?string $splitField
+    ): PartitionWalk {
+        $settings = $this->client->settings();
+        $offset = 0;
+        $fetchedHere = 0;
+        $total = null;
+
+        while (true) {
+            if ($this->pageBudget <= 0) {
+                // Whether anything is left is unknown, so this counts as cut
+                // short; the caller reports the ceiling.
+                return PartitionWalk::truncated($fetchedHere, $total);
+            }
+
+            $limit = $settings->pageLimit;
             if ($options->maxRecords !== null) {
                 $remaining = $options->maxRecords - $stats['fetched'];
                 if ($remaining <= 0) {
-                    return null;
+                    return PartitionWalk::completed($fetchedHere, $total);
                 }
-                $limit = min($pageLimit, $remaining);
+                $limit = min($limit, $remaining);
             }
 
-            $result = $this->client->fetchPage($limit, $offset, $options->filters);
+            // Asking past the window is a guaranteed refusal; split instead.
+            if ($offset > $settings->maxOffsetFor($limit)) {
+                return PartitionWalk::truncated($fetchedHere, $total);
+            }
+
+            $result = $this->client->fetchPage($limit, $offset, $filters);
+            $this->pageBudget--;
             $this->recordHealth($result);
 
+            if ($result->resultWindowExceeded) {
+                return PartitionWalk::truncated($fetchedHere, $total);
+            }
+
             if (!$result->ok || $result->page === null) {
-                // A failure on a later page still keeps the earlier pages: they
-                // are already committed, and the log records how far we got.
-                return sprintf('%s (page %d, offset %d)', (string) $result->error, $pageNumber, $offset);
+                // Pages already written stay written: they are committed, and
+                // the log records how far the run got.
+                return PartitionWalk::failed(sprintf(
+                    '%s (%s, offset %d)',
+                    (string) $result->error,
+                    $filters === [] ? 'unfiltered' : (string) json_encode($filters, JSON_UNESCAPED_UNICODE),
+                    $offset
+                ), $fetchedHere);
             }
 
             $page = $result->page;
             $records = $page->records;
+            $total = $page->total ?? $total;
 
             if ($records === []) {
-                return null; // feed exhausted
+                return PartitionWalk::completed($fetchedHere, $total);
             }
 
             if ($this->fieldMap === null) {
@@ -187,37 +357,103 @@ final class ImportService
                     ->resolve($page->allRecordKeys());
 
                 if (!$this->fieldMap->isUsable()) {
-                    return sprintf(
+                    return PartitionWalk::failed(sprintf(
                         'Field mapping failed — required field(s) missing from the API response: %s. '
                         . 'Fields returned: %s. Run `php bin/api_test.php` and pin api.field_map before importing.',
                         implode(', ', $this->fieldMap->missingRequired),
                         implode(', ', $page->allRecordKeys())
-                    );
+                    ), $fetchedHere);
                 }
 
                 Logger::info('import', 'Field mapping resolved', $this->fieldMap->mapping);
             }
 
+            if ($splitField !== null) {
+                $this->collectPartitionValues($records, $splitField, $observed);
+            }
+
             $stats['fetched'] += count($records);
+            $fetchedHere += count($records);
             $this->storePage($logId, $records, $options, $stats);
 
             if (count($records) < $limit) {
-                return null; // short page — the feed has no more rows
+                return PartitionWalk::completed($fetchedHere, $total); // short page — no more rows
             }
-            if ($page->total !== null && ($offset + count($records)) >= $page->total) {
-                return null;
+            if ($total !== null && ($offset + count($records)) >= $total) {
+                return PartitionWalk::completed($fetchedHere, $total);
             }
 
             $offset += $limit;
         }
+    }
 
-        Logger::warning('import', sprintf(
-            'Stopped at the page ceiling (%d pages, %d records). Raise MANDI_API_MAX_PAGES if the feed is genuinely larger.',
-            $maxPages,
-            $stats['fetched']
-        ));
+    /**
+     * Records the raw values of the split field as the feed spelled them.
+     *
+     * The raw string matters: the filter is sent back to the API verbatim, so a
+     * cleaned or title-cased copy could fail to match.
+     *
+     * @param list<array<string,mixed>> $records
+     * @param array<string,string>      $observed
+     */
+    private function collectPartitionValues(array $records, string $field, array &$observed): void
+    {
+        $key = $this->fieldMap?->key($field) ?? $field;
 
-        return null;
+        foreach ($records as $record) {
+            $value = $record[$key] ?? null;
+            if (!is_scalar($value)) {
+                continue;
+            }
+
+            $value = trim((string) $value);
+            if ($value === '') {
+                continue;
+            }
+
+            $observed[Str::compareKey($value)] ??= $value;
+        }
+    }
+
+    /**
+     * The values a cut-short query is split on: what this run saw in the feed,
+     * plus what the database already knows.
+     *
+     * The database half matters because a state whose rows all sit past the
+     * result window is invisible to the first pass — without it, that state
+     * would never be queried for. Every name in either half came from the feed
+     * at some point; none is invented (§61). A value that turns out to hold no
+     * rows costs one request and shows up in the log as an empty query.
+     *
+     * @param array<string,string> $observed
+     * @param array<string,string> $filters
+     * @return list<string>
+     */
+    private function partitionValues(string $field, array $observed, array $filters): array
+    {
+        $values = $observed;
+
+        try {
+            $known = match ($field) {
+                'state'    => $this->taxonomy->stateNames(),
+                'district' => isset($filters['state'])
+                    ? $this->taxonomy->districtNames((string) $filters['state'])
+                    : [],
+                default    => [],
+            };
+        } catch (Throwable $e) {
+            Logger::warning('import', sprintf('Could not read known %s names: %s', $field, $e->getMessage()));
+            $known = [];
+        }
+
+        foreach ($known as $name) {
+            $values[Str::compareKey($name)] ??= $name;
+        }
+
+        $list = array_values($values);
+        sort($list, SORT_NATURAL | SORT_FLAG_CASE);
+
+        return $list;
     }
 
     /**
