@@ -6,6 +6,7 @@ declare(strict_types=1);
  *
  *   php bin/find_resource.php mandi
  *   php bin/find_resource.php "daily price" --pages=20
+ *   php bin/find_resource.php --dump          show what the catalogue returns
  *
  * Why this exists: resource ids get retired when a dataset is re-published, and
  * hunting for the current one through the portal is slow. This asks the API
@@ -33,10 +34,13 @@ $args = array_slice($argv, 1);
 $keywords = [];
 $pages = 10;
 $perPage = 100;
+$dump = false;
 
 foreach ($args as $arg) {
     if (str_starts_with($arg, '--pages=')) {
         $pages = max(1, min(100, (int) substr($arg, 8)));
+    } elseif ($arg === '--dump') {
+        $dump = true;
     } elseif (!str_starts_with($arg, '--')) {
         $keywords[] = mb_strtolower($arg, 'UTF-8');
     }
@@ -89,7 +93,20 @@ foreach (['/lists', '/resources', '/catalogs'] as $path) {
     }
 
     $workingEndpoint = $path;
-    printf("  %-12s works — searching\n\n", $path);
+    printf("  %-12s works — %s entries in the catalogue\n\n", $path, $decoded['total'] ?? '?');
+
+    if ($dump) {
+        // Print one entry verbatim: the field names decide which search
+        // parameter can work, and guessing them is what this avoids.
+        echo "First catalogue entry, as returned:\n\n";
+        echo Redactor::scrub((string) json_encode(
+            $records[0],
+            JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
+        )), "\n\n";
+        echo "Envelope keys: ", implode(', ', array_keys($decoded)), "\n";
+        exit(0);
+    }
+
     break;
 }
 
@@ -103,20 +120,78 @@ if ($workingEndpoint === null) {
     exit(2);
 }
 
+// Server-side search first: the catalogue holds hundreds of thousands of
+// entries, and paging through them all would be both slow and rude to a
+// government endpoint. Whichever parameter narrows the result set wins.
+$searchParam = null;
+$term = $keywords[0];
+
+foreach (['q', 'filters[title]', 'title', 'search', 'filters[desc]'] as $candidate) {
+    $url = sprintf(
+        '%s%s?api-key=%s&format=json&limit=5&offset=0&%s=%s',
+        $root,
+        $workingEndpoint,
+        rawurlencode($settings->apiKey()),
+        rawurlencode($candidate),
+        rawurlencode($term)
+    );
+
+    $response = $http->get($url, $settings->timeout, $settings->connectTimeout);
+    if (!$response->ok()) {
+        continue;
+    }
+
+    $decoded = json_decode($response->body, true);
+    $records = is_array($decoded) ? ($decoded['records'] ?? []) : [];
+
+    if (!is_array($records) || $records === []) {
+        continue;
+    }
+
+    // Did it actually filter? Check the titles that came back.
+    $hit = false;
+    foreach ($records as $record) {
+        $title = is_array($record) ? mb_strtolower((string) ($record['title'] ?? ''), 'UTF-8') : '';
+        if ($title !== '' && str_contains($title, $term)) {
+            $hit = true;
+            break;
+        }
+    }
+
+    printf("  %-16s -> %s\n", $candidate, $hit ? 'FILTERS — using this' : 'ignored');
+
+    if ($hit) {
+        $searchParam = $candidate;
+        break;
+    }
+}
+
+echo "\n";
+
 for ($page = 0; $page < $pages; $page++) {
     $url = sprintf(
-        '%s%s?api-key=%s&format=json&limit=%d&offset=%d',
+        '%s%s?api-key=%s&format=json&limit=%d&offset=%d%s',
         $root,
         $workingEndpoint,
         rawurlencode($settings->apiKey()),
         $perPage,
-        $page * $perPage
+        $page * $perPage,
+        $searchParam === null ? '' : '&' . rawurlencode($searchParam) . '=' . rawurlencode($term)
     );
 
     $response = $http->get($url, $settings->timeout, $settings->connectTimeout);
 
+    // One retry: a dropped connection mid-scan is common on a busy endpoint.
+    if (!$response->ok()) {
+        sleep(2);
+        $response = $http->get($url, $settings->timeout, $settings->connectTimeout);
+    }
+
     if (!$response->ok()) {
         echo 'Stopped: HTTP ', $response->status, ' at offset ', $page * $perPage, "\n";
+        if ($searchParam === null) {
+            echo "The catalogue has too many entries to scan blindly — see the note below.\n";
+        }
         break;
     }
 
