@@ -87,21 +87,38 @@ if ($fromEnv) {
 
 exit(0);
 
+/**
+ * Reads a password without echoing it — and says so plainly when it cannot.
+ *
+ * `shell_exec('stty -echo')` alone is not enough: the subshell it spawns may
+ * not have the terminal as its stdin, and some hosts disable shell_exec
+ * outright. Both cases used to fail silently, printing the password on screen
+ * while looking like it had been hidden. Now the result is verified, and if
+ * echo really cannot be turned off the user is told before typing.
+ */
 function promptHidden(string $prompt): string
 {
-    echo $prompt;
+    $hidden = false;
 
-    // `stty -echo` is available on Hostinger SSH and on any Linux/macOS shell.
-    $usedStty = false;
     if (function_exists('shell_exec') && stripos(PHP_OS_FAMILY, 'Windows') === false) {
-        @shell_exec('stty -echo 2>/dev/null');
-        $usedStty = true;
+        @shell_exec('stty -echo < /dev/tty 2>/dev/null');
+        $state = @shell_exec('stty -a < /dev/tty 2>/dev/null');
+        $hidden = is_string($state) && str_contains($state, '-echo');
     }
 
+    if (!$hidden) {
+        echo "\n";
+        echo "  NOTE: this shell cannot hide typed input, so the password will be\n";
+        echo "  visible on screen. If anyone can see it, press Ctrl+C and use:\n";
+        echo "      php bin/create_admin.php \"Name\" you@example.com --password-env\n";
+        echo "  with ADMIN_INITIAL_PASSWORD set in .env instead.\n\n";
+    }
+
+    echo $prompt;
     $value = trim((string) fgets(STDIN));
 
-    if ($usedStty) {
-        @shell_exec('stty echo 2>/dev/null');
+    if ($hidden) {
+        @shell_exec('stty echo < /dev/tty 2>/dev/null');
         echo "\n";
     }
 
