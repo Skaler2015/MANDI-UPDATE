@@ -71,6 +71,26 @@ final class ApiResponseParser
             );
         }
 
+        // HTTP 200 does not mean success here: data.gov.in answers a bad
+        // resource id with a 200 whose envelope carries status="error" and an
+        // explanation. Treating that as an empty-but-valid page would make the
+        // importer log a clean run that imported nothing.
+        $envelopeStatus = isset($decoded['status']) && is_scalar($decoded['status'])
+            ? strtolower(trim((string) $decoded['status']))
+            : '';
+
+        if (in_array($envelopeStatus, ['error', 'failed', 'failure'], true)) {
+            $message = isset($decoded['message']) && is_scalar($decoded['message'])
+                ? (string) $decoded['message']
+                : 'no message given';
+
+            throw new RuntimeException(sprintf(
+                'The API returned an error: "%s". A "Meta not found" here usually means the '
+                . 'resource id is wrong or has been retired — check it on data.gov.in.',
+                $message
+            ));
+        }
+
         $fieldDefinitions = [];
         foreach (self::FIELD_DEF_KEYS as $key) {
             if (isset($decoded[$key]) && is_array($decoded[$key])) {

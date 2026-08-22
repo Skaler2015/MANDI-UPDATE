@@ -78,6 +78,24 @@ final class ApiSettings
         );
     }
 
+    public function withResourceId(string $resourceId): self
+    {
+        return new self(
+            $this->baseUrl,
+            $resourceId,
+            $this->apiKey,
+            $this->format,
+            $this->timeout,
+            $this->connectTimeout,
+            $this->maxRetries,
+            $this->retryBaseDelay,
+            $this->pageLimit,
+            $this->maxPages,
+            $this->throttleMs,
+            $this->fieldMap
+        );
+    }
+
     public function endpoint(): string
     {
         return $this->baseUrl . '/' . $this->resourceId;

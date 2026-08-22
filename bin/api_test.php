@@ -17,6 +17,7 @@ declare(strict_types=1);
  *
  * Options:
  *   --limit=N        records to request (1-100, default 5)
+ *   --resource=ID    test a different resource id than the one in .env
  *   --state=NAME     add a state filter to the main request
  *   --district=NAME  add a district filter
  *   --market=NAME    add a market filter
@@ -49,6 +50,12 @@ $options = parseArgs(array_slice($argv, 1));
 $limit = max(1, min(100, (int) ($options['limit'] ?? 5)));
 
 $settings = ApiSettings::fromConfig();
+
+// Try a candidate resource id without editing .env — useful when hunting for
+// the current id of a dataset that has been re-published.
+if (isset($options['resource']) && is_string($options['resource']) && $options['resource'] !== '') {
+    $settings = $settings->withResourceId(trim($options['resource']));
+}
 
 line('MandiUpdate — data.gov.in API test');
 line(str_repeat('=', 60));

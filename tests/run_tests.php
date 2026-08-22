@@ -175,6 +175,23 @@ test('XML response is reported, not parsed', function () use ($parser): void {
         assertTrue(str_contains($e->getMessage(), 'XML'), $e->getMessage());
     }
 });
+test('an error envelope is a failure even when the HTTP status is 200', function () use ($parser): void {
+    // The shape data.gov.in returns for a retired or mistyped resource id.
+    $body = '{"message":"Meta not found","version":"2.2.0","status":"error","total":0,'
+        . '"count":0,"limit":"5","offset":"0","field":[],"records":[]}';
+
+    try {
+        $parser->parse($body);
+        throw new RuntimeException('expected an exception');
+    } catch (RuntimeException $e) {
+        assertTrue(str_contains($e->getMessage(), 'Meta not found'), $e->getMessage());
+        assertTrue(str_contains($e->getMessage(), 'resource id'), 'the message should point at the likely cause');
+    }
+});
+test('a healthy envelope with status ok still parses', function () use ($parser): void {
+    $page = $parser->parse('{"status":"ok","total":1,"count":1,"records":[{"state":"TEST-STATE"}]}');
+    assertSame(1, count($page->records));
+});
 test('missing record list names the keys that were present', function () use ($parser): void {
     try {
         $parser->parse('{"status":"error","message":"Invalid API key"}');
@@ -552,6 +569,18 @@ test('an API failure is logged and never throws', function () use ($importSettin
     assertTrue((int) $db->scalar('SELECT COUNT(*) FROM api_health_checks') > 0, 'the failure must reach the health log');
 });
 
+test('an error envelope fails the import instead of logging a clean empty run', function () use ($importSettings): void {
+    Database::setTestConnection(makeSqliteSchema());
+    $db = Database::instance();
+
+    $body = '{"message":"Meta not found","status":"error","total":0,"count":0,"records":[]}';
+    $summary = ImportFactory::make($db, new DataGovApiClient($importSettings, new ArrayHttpClient([new HttpResponse(200, $body, 12.0)])))
+        ->run(new ImportOptions([], null, 'test'));
+
+    assertSame('failed', $summary->status, 'a 200 carrying an error envelope must not count as success');
+    assertTrue(str_contains((string) $summary->error, 'Meta not found'), (string) $summary->error);
+    assertSame(0, (int) $db->scalar('SELECT COUNT(*) FROM mandi_prices'));
+});
 test('pagination walks until the feed is exhausted', function () use ($importSettings, $feedPage): void {
     Database::setTestConnection(makeSqliteSchema());
     $db = Database::instance();
